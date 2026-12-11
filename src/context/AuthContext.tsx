@@ -29,6 +29,12 @@ import {
   PRIMARY_ADMIN_EMAIL,
   validateSubAdminAddition,
 } from '../domain/commerce';
+import {
+  authLoginApi,
+  authRegisterApi,
+  authSendOtpApi,
+  authVerifyOtpApi,
+} from '../domain/apiClient';
 import type {
   CorporateQuoteRecord,
   OrderRecord,
@@ -41,6 +47,28 @@ import type {
 } from '../domain/types';
 
 const LOCAL_SUB_ADMINS_KEY = 'mdp_sub_admins_v1';
+const LOCAL_GUEST_ORDERS_KEY = 'mdp_guest_orders_v1';
+
+function readLocalGuestOrders(): OrderRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_GUEST_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OrderRecord[]).slice(0, 50) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalGuestOrders(list: OrderRecord[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_GUEST_ORDERS_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
 
 function readLocalSubAdmins(): SubAdminRecord[] {
   if (typeof window === 'undefined') return [];
@@ -259,7 +287,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeWorkspaceRole, setActiveWorkspaceRole] = useState<Role>('CUSTOMER');
 
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [orders, setOrders] = useState<OrderRecord[]>(() => readLocalGuestOrders());
   const [quotes, setQuotes] = useState<CorporateQuoteRecord[]>([]);
   const [sellerProducts, setSellerProducts] = useState<Product[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfileRecord[]>([]);
@@ -298,7 +326,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setIsCloudSubAdmin(false);
         if (!credentialUserRef.current) {
           setProfile(null);
-          setOrders([]);
+          setOrders(readLocalGuestOrders());
           setQuotes([]);
           setAllUsers([]);
           setSubAdminNotice(null);
@@ -624,6 +652,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user, profile, activeWorkspaceRole, isCloudSubAdmin]);
 
+  const formatFirebasePopupError = (err: unknown, providerLabel: 'Google' | 'GitHub'): string => {
+    const code = (err as { code?: string })?.code || '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    if (code === 'auth/unauthorized-domain') {
+      return `${providerLabel} Sign-In is blocked because "${host}" is not yet in Firebase Authorized domains. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/popup-blocked') {
+      return `${providerLabel} sign-in popup was blocked by your browser. Allow popups for "${host}" and try again.`;
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      return `${providerLabel} sign-in window was closed before finishing.`;
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return `${providerLabel} login needs to be enabled in Firebase Console → Authentication → Sign-in method.`;
+    }
+    if (code === 'auth/account-exists-with-different-credential') {
+      return 'An account with this email already exists via Google. Please sign in with Google instead.';
+    }
+    return err instanceof Error ? err.message : `${providerLabel} Sign-In was cancelled.`;
+  };
+
   const signInWithGoogle = async (): Promise<boolean> => {
     setAuthError(null);
     try {
@@ -633,7 +682,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthMethod('google');
       return true;
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In was cancelled.');
+      setAuthError(formatFirebasePopupError(err, 'Google'));
       return false;
     }
   };
@@ -647,16 +696,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthMethod('github');
       return true;
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed') {
-        setAuthError('GitHub login needs to be enabled in Firebase Console → Authentication → Sign-in method.');
-      } else if (code === 'auth/account-exists-with-different-credential') {
-        setAuthError('An account with this email already exists via Google. Please sign in with Google instead.');
-      } else if (code === 'auth/popup-closed-by-user') {
-        setAuthError('GitHub sign-in window was closed before finishing.');
-      } else {
-        setAuthError(err instanceof Error ? err.message : 'GitHub Sign-In was cancelled.');
-      }
+      setAuthError(formatFirebasePopupError(err, 'GitHub'));
       return false;
     }
   };
@@ -669,26 +709,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     requireOtp?: boolean;
   }): Promise<{ requiresOtp: boolean; challenge?: OtpChallengeResponse }> => {
     setAuthError(null);
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Could not create account.');
+    const result = await authRegisterApi(input);
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not create account.');
     }
-    if (data.requiresOtp) {
-      return { requiresOtp: true, challenge: data as OtpChallengeResponse };
+    if (result.requiresOtp) {
+      return {
+        requiresOtp: true,
+        challenge: {
+          ok: true,
+          identifier: result.challenge.identifier,
+          channel: result.challenge.identifierType,
+          expiresInSec: result.challenge.expiresInSeconds,
+          deliveryMode: result.challenge.deliveryMode,
+          previewOtp: result.challenge.previewOtp,
+        },
+      };
     }
-    const sessionUser = data.user as CredentialUserSession;
-    const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const isStaticToken = result.token.startsWith('static_');
+    const sessionUser: CredentialUserSession = {
+      uid: result.user.uid,
+      displayName: result.user.displayName,
+      email: result.user.email || input.email.trim().toLowerCase(),
+      phone: result.user.phone,
+      otpVerified: Boolean(result.user.otpVerified),
+    };
+    const isAdminSession = !isStaticToken && isStrictAdminEmail(sessionUser.email);
     const localActiveEmails = readLocalSubAdmins()
       .filter((m) => m.active)
       .map((m) => m.email);
-    if (!isAdminSession && isActiveSubAdminEmail(sessionUser.email, localActiveEmails)) {
+    if (!isAdminSession && (isStrictAdminEmail(sessionUser.email) || isActiveSubAdminEmail(sessionUser.email, localActiveEmails))) {
       setSubAdminNotice(
-        'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+        'Please sign in with your Google account to unlock the Admin Dashboard.'
       );
     } else {
       setSubAdminNotice(null);
@@ -703,7 +755,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
         : {}),
     };
-    setSessionToken(String(data.token));
+    setSessionToken(String(result.token));
     setCredentialUser(sessionUser);
     setAuthMethod('credentials');
     setProfile(nextProfile);
@@ -721,27 +773,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     requireOtp?: boolean;
   }): Promise<{ requiresOtp: boolean; challenge?: OtpChallengeResponse }> => {
     setAuthError(null);
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Could not sign in.');
+    const result = await authLoginApi(input);
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not sign in.');
     }
-    if (data.requiresOtp) {
-      return { requiresOtp: true, challenge: data as OtpChallengeResponse };
+    if (result.requiresOtp) {
+      return {
+        requiresOtp: true,
+        challenge: {
+          ok: true,
+          identifier: result.challenge.identifier,
+          channel: result.challenge.identifierType,
+          expiresInSec: result.challenge.expiresInSeconds,
+          deliveryMode: result.challenge.deliveryMode,
+          previewOtp: result.challenge.previewOtp,
+        },
+      };
     }
 
-    const sessionUser = data.user as CredentialUserSession;
-    const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const isStaticToken = result.token.startsWith('static_');
+    const sessionUser: CredentialUserSession = {
+      uid: result.user.uid,
+      displayName: result.user.displayName,
+      email: result.user.email || input.email.trim().toLowerCase(),
+      phone: result.user.phone,
+      otpVerified: Boolean(result.user.otpVerified),
+    };
+    const isAdminSession = !isStaticToken && isStrictAdminEmail(sessionUser.email);
     const localActiveEmails = readLocalSubAdmins()
       .filter((m) => m.active)
       .map((m) => m.email);
-    if (!isAdminSession && isActiveSubAdminEmail(sessionUser.email, localActiveEmails)) {
+    if (!isAdminSession && (isStrictAdminEmail(sessionUser.email) || isActiveSubAdminEmail(sessionUser.email, localActiveEmails))) {
       setSubAdminNotice(
-        'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+        'Please sign in with your Google account to unlock the Admin Dashboard.'
       );
     } else {
       setSubAdminNotice(null);
@@ -756,7 +820,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
         : {}),
     };
-    setSessionToken(String(data.token));
+    setSessionToken(String(result.token));
     setCredentialUser(sessionUser);
     setAuthMethod('credentials');
     setProfile(nextProfile);
@@ -774,32 +838,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     name?: string;
   }): Promise<OtpChallengeResponse> => {
     setAuthError(null);
-    const res = await fetch('/api/auth/otp/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        identifier: input.identifier,
-        purpose: input.purpose || 'LOGIN',
-        name: input.name,
-      }),
+    const result = await authSendOtpApi({
+      identifier: input.identifier,
+      purpose: input.purpose || 'LOGIN',
+      name: input.name,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Could not send 6-digit OTP.');
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not send 6-digit OTP.');
     }
-    return data as OtpChallengeResponse;
+    return {
+      ok: true,
+      identifier: result.data.identifier,
+      channel: result.data.identifierType,
+      expiresInSec: result.data.expiresInSeconds,
+      deliveryMode: result.data.deliveryMode,
+      previewOtp: result.data.previewOtp,
+    };
   };
 
   const verifyOtp = async (input: { identifier: string; code: string; name?: string }): Promise<void> => {
     setAuthError(null);
-    const res = await fetch('/api/auth/otp/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'OTP verification failed.');
+    const result = await authVerifyOtpApi(input);
+    if (!result.ok) {
+      throw new Error(result.error || 'OTP verification failed.');
     }
 
     if (user) {
@@ -808,14 +869,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const sessionUser = data.user as CredentialUserSession;
-    const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const isStaticToken = result.token.startsWith('static_');
+    const sessionUser: CredentialUserSession = {
+      uid: result.user.uid,
+      displayName: result.user.displayName,
+      email: result.user.email || '',
+      phone: result.user.phone,
+      otpVerified: true,
+    };
+    const isAdminSession = !isStaticToken && isStrictAdminEmail(sessionUser.email);
     const localActiveEmails = readLocalSubAdmins()
       .filter((m) => m.active)
       .map((m) => m.email);
-    if (!isAdminSession && isActiveSubAdminEmail(sessionUser.email, localActiveEmails)) {
+    if (!isAdminSession && (isStrictAdminEmail(sessionUser.email) || isActiveSubAdminEmail(sessionUser.email, localActiveEmails))) {
       setSubAdminNotice(
-        'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+        'Please sign in with your Google account to unlock the Admin Dashboard.'
       );
     } else {
       setSubAdminNotice(null);
@@ -830,7 +898,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
         : {}),
     };
-    setSessionToken(String(data.token));
+    setSessionToken(String(result.token));
     setCredentialUser(sessionUser);
     setAuthMethod(sessionUser.uid.startsWith('cred_') ? 'credentials' : 'otp');
     setProfile(nextProfile);
@@ -910,7 +978,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         customerId: credentialUser?.uid || order.customerId || 'guest',
         createdAtLabel: nowLabel,
       };
-      setOrders((prev) => [localRecord, ...prev]);
+      setOrders((prev) => {
+        const next = [localRecord, ...prev];
+        writeLocalGuestOrders(next);
+        return next;
+      });
       return localRecord;
     }
 

@@ -26,6 +26,11 @@ import {
 } from 'lucide-react';
 import { STUDIO_WORKSHOPS } from '../domain/catalog';
 import { formatInr, isValidIndianPincode } from '../domain/commerce';
+import {
+  checkPincodeServiceability,
+  fetchLocalCraftGuide,
+  fetchMapsConfigKey,
+} from '../domain/apiClient';
 import type {
   MapsGroundingResult,
   PinCodeServiceability,
@@ -490,9 +495,10 @@ export function ArtisanMapView({
       ''
   );
   const [keyChecked, setKeyChecked] = useState<boolean>(() => Boolean(mapsApiKey));
-  const [workingMode, setWorkingMode] = useState<'live' | 'atlas'>(() =>
-    mapsApiKey ? 'live' : 'atlas'
-  );
+  // Default to our zero-billing Interactive Studio Atlas so shoppers immediately see all
+  // 5 Indian studios & live PIN delivery routes with zero blank tiles or quota walls.
+  // Live Google Map stays 1 tap away whenever a valid Google Maps key is configured.
+  const [workingMode, setWorkingMode] = useState<'live' | 'atlas'>('atlas');
   const [mapType, setMapType] = useState<'roadmap' | 'hybrid'>('roadmap');
 
   const [selectedStudioId, setSelectedStudioId] = useState<string>(STUDIO_LOCATIONS[0].id);
@@ -528,30 +534,33 @@ export function ArtisanMapView({
   useEffect(() => {
     if (mapsApiKey) {
       setKeyChecked(true);
-      setWorkingMode('live');
       return;
     }
-    fetch('/api/maps/config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.apiKey) {
-          setMapsApiKey(String(data.apiKey));
-          setWorkingMode('live');
+    void fetchMapsConfigKey()
+      .then((key) => {
+        if (key) {
+          setMapsApiKey(key);
         } else {
           setWorkingMode('atlas');
         }
       })
-      .catch(() => {
-        setWorkingMode('atlas');
-      })
       .finally(() => setKeyChecked(true));
   }, [mapsApiKey]);
 
-  // Auto-switch gracefully to Studio Atlas if demo key quota triggers
+  // Auto-switch gracefully to Studio Atlas if demo key quota or billing/referrer auth failure triggers
   useEffect(() => {
     const onQuota = () => setWorkingMode('atlas');
     window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+    const w = window as Window & { gm_authFailure?: () => void };
+    const prevAuthFailure = w.gm_authFailure;
+    w.gm_authFailure = () => {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      setWorkingMode('atlas');
+    };
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', onQuota);
+      w.gm_authFailure = prevAuthFailure;
+    };
   }, []);
 
   const selectedStudio = useMemo(
@@ -591,17 +600,14 @@ export function ArtisanMapView({
     }
     setPinLoading(true);
     try {
-      const res = await fetch(
-        `/api/logistics/serviceability?pincode=${encodeURIComponent(cleaned)}&weightGrams=500`
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        setPinError(data.error || 'Could not check PIN serviceability right now.');
+      const result = await checkPincodeServiceability(cleaned, 500);
+      if (!result.ok) {
+        setPinError(result.error || 'Could not check PIN serviceability right now.');
         return;
       }
-      onPincodeChecked(cleaned, data as PinCodeServiceability);
+      onPincodeChecked(cleaned, result.data);
     } catch {
-      setPinError('Network error while checking courier ETA.');
+      setPinError('Could not check courier ETA right now.');
     } finally {
       setPinLoading(false);
     }
@@ -637,26 +643,21 @@ export function ArtisanMapView({
     setGuideError(null);
     const pt = customCenter ?? center;
     try {
-      const res = await fetch('/api/maps/grounding', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: q,
-          city: customCity ?? selectedCity,
-          latLng: { latitude: pt.lat, longitude: pt.lng },
-        }),
+      const result = await fetchLocalCraftGuide({
+        query: q,
+        city: customCity ?? selectedCity,
+        latLng: { latitude: pt.lat, longitude: pt.lng },
       });
-      const data = await res.json();
-      if (res.status === 429 || data?.error?.status === 'RESOURCE_EXHAUSTED') {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      }
-      if (!res.ok) {
-        setGuideError(data.error || 'Unable to load the local craft guide right now.');
+      if (!result.ok) {
+        setGuideError(result.error || 'Unable to load the local craft guide right now.');
         return;
       }
-      setGuideResult(data as MapsGroundingResult);
+      if (result.quotaExceeded) {
+        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      }
+      setGuideResult(result.data);
     } catch {
-      setGuideError('Network error while contacting the local craft guide.');
+      setGuideError('Unable to load the local craft guide right now.');
     } finally {
       setGuideLoading(false);
     }

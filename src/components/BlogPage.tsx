@@ -11,6 +11,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { BLOG_CATEGORIES, BLOG_POSTS, type BlogCategory, type BlogPost } from '../domain/blogs';
+import { subscribeToStoreAlerts } from '../domain/apiClient';
 
 interface BlogPageProps {
   onOpenProductBySlug: (slug: string) => void;
@@ -52,24 +53,19 @@ export function BlogPage({ onOpenProductBySlug, onOpenOffers }: BlogPageProps) {
     setNewsletterStatus(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/notifications/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: newsletterEmail.trim(),
-          notifyNewProducts: true,
-          notifySaturdayOffers: true,
-          notifyBlogStories: true,
-        }),
+      const result = await subscribeToStoreAlerts({
+        email: newsletterEmail.trim(),
+        notifyNewProducts: true,
+        notifySaturdayOffers: true,
+        notifyBlogStories: true,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setNewsletterStatus(data.error || 'Please enter a valid email address.');
+      if (!result.ok) {
+        setNewsletterStatus(result.error || 'Please enter a valid email address.');
         return;
       }
       setNewsletterEmail('');
       setNewsletterStatus(
-        `Subscribed ${data.subscription.email} — you will receive new product drops, Saturday 15% offers, and studio stories.`
+        `Subscribed ${result.data.subscription.email} — you will receive new product drops, Saturday 15% offers, and studio stories.`
       );
     } catch {
       setNewsletterStatus('Could not save your email right now. Please try again.');

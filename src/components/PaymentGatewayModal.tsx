@@ -15,6 +15,7 @@ import {
   POPULAR_INDIAN_BANKS,
 } from '../domain/paymentRails';
 import { formatInr } from '../domain/commerce';
+import { verifyPaymentOrder } from '../domain/apiClient';
 import type { PaymentRail } from '../domain/types';
 
 export interface GatewaySessionData {
@@ -76,29 +77,24 @@ export function PaymentGatewayModal({
     setPaying(true);
 
     try {
-      const res = await fetch('/api/payments/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          razorpayOrderId: session.razorpayOrderId,
-          paymentRail: selectedRail === 'COD' ? 'GPAY' : selectedRail,
-          upiId: selectedRail === 'UPI_ID' ? upiId : undefined,
-          cardNumber: selectedRail === 'CARD' ? cardNumber : undefined,
-          cardExpiry: selectedRail === 'CARD' ? cardExpiry : undefined,
-          cardCvv: selectedRail === 'CARD' ? cardCvv : undefined,
-          bankName: selectedRail === 'NETBANKING' ? bankName : undefined,
-        }),
+      const result = await verifyPaymentOrder({
+        razorpayOrderId: session.razorpayOrderId,
+        paymentRail: selectedRail === 'COD' ? 'GPAY' : selectedRail,
+        upiId: selectedRail === 'UPI_ID' ? upiId : undefined,
+        cardNumber: selectedRail === 'CARD' ? cardNumber : undefined,
+        cardExpiry: selectedRail === 'CARD' ? cardExpiry : undefined,
+        cardCvv: selectedRail === 'CARD' ? cardCvv : undefined,
+        bankName: selectedRail === 'NETBANKING' ? bankName : undefined,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Payment verification failed. Please check your details.');
+      if (!result.ok) {
+        setError(result.error || 'Payment verification failed. Please check your details.');
         return;
       }
 
       await onVerifiedSuccess({
-        paymentId: String(data.paymentId),
-        paymentRail: (data.paymentRail as PaymentRail) || selectedRail,
-        orderNumber: String(data.orderNumber || session.orderNumber),
+        paymentId: String(result.data.paymentId),
+        paymentRail: (result.data.paymentRail as PaymentRail) || selectedRail,
+        orderNumber: String(result.data.orderNumber || session.orderNumber),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error during payment verification.');

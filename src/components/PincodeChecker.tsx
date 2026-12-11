@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { MapPin, Truck, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { addDaysAndFormat, isValidIndianPincode } from '../domain/commerce';
+import { checkPincodeServiceability } from '../domain/apiClient';
 import type { PinCodeServiceability } from '../domain/types';
 
 interface PincodeCheckerProps {
@@ -40,15 +41,12 @@ export function PincodeChecker({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(
-        `/api/logistics/serviceability?pincode=${encodeURIComponent(cleaned)}&weightGrams=${weightGrams}`
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not check this PIN code.');
+      const result = await checkPincodeServiceability(cleaned, weightGrams);
+      if (!result.ok) {
+        setError(result.error || 'Could not check this PIN code.');
         return;
       }
-      onPincodeChecked(cleaned, data as PinCodeServiceability);
+      onPincodeChecked(cleaned, result.data);
     } catch {
       setError('Could not check delivery right now. Please try again.');
     } finally {

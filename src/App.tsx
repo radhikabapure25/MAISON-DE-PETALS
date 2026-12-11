@@ -21,6 +21,7 @@ import { NotificationCenter } from './components/NotificationCenter';
 import { ScrollProgressThread } from './components/HandDrawnArt';
 import { evaluateSaturdayOffer } from './domain/saturdayOffers';
 import { applyRouteSeo } from './domain/seo';
+import { checkPincodeServiceability } from './domain/apiClient';
 import type { CartLineItem, PinCodeServiceability, Product } from './domain/types';
 
 type ActiveRoute =
@@ -191,16 +192,13 @@ function MaisonDePetalsAppShell() {
     if (match) setSelectedProduct(match);
   };
 
-  // Pre-fetch default Bengaluru pin code ETA on initial load
+  // Pre-fetch default Bengaluru pin code ETA on initial load (works on both Express and static GitHub Pages)
   useEffect(() => {
-    fetch('/api/logistics/serviceability?pincode=560001&weightGrams=500')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && data.serviceable) setPinInfo(data as PinCodeServiceability);
-      })
-      .catch(() => {
-        // User can manually check any pin code
-      });
+    void checkPincodeServiceability('560001', 500).then((res) => {
+      if (res.ok && res.data.serviceable) {
+        setPinInfo(res.data);
+      }
+    });
   }, []);
 
   const totalBagCount = useMemo(
@@ -284,21 +282,21 @@ function MaisonDePetalsAppShell() {
       {/* Hair-thin scroll progress ribbon */}
       <ScrollProgressThread />
 
-      {/* Google Maps Platform Case A Demo Quota Banner */}
-      {gmpQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
+      {/* Dismissible Google Maps Quota Notice — shown only inside Artisan Map so it never clutters shopping/checkout */}
+      {gmpQuotaExceeded && route === 'maps' && (
+        <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100 px-4 py-2 text-xs flex items-center justify-between gap-3">
+          <span className="flex-1 text-center">
+            Google Maps API quota is reached for the demo key — switched automatically to our free{' '}
+            <strong>Interactive Studio Atlas</strong>.
           </span>
+          <button
+            type="button"
+            onClick={() => setGmpQuotaExceeded(false)}
+            aria-label="Dismiss Google Maps quota notice"
+            className="p-1 rounded-full hover:bg-amber-200/60 dark:hover:bg-amber-900/60 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

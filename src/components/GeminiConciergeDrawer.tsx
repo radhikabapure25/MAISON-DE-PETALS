@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send, X, Zap } from 'lucide-react';
 import type { ChatMessage } from '../domain/types';
+import { sendConciergeChat } from '../domain/apiClient';
 
 interface GeminiConciergeDrawerProps {
   cartSummary: string;
@@ -82,18 +83,13 @@ export function GeminiConciergeDrawer({
         .filter((m) => m.id !== 'welcome')
         .map((m) => ({ role: m.role, text: m.text }));
 
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: apiMessages,
-          fastMode,
-          cartContext: cartSummary,
-        }),
+      const result = await sendConciergeChat({
+        messages: apiMessages,
+        fastMode,
+        cartContext: cartSummary,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not reach Gift Helper right now.');
+      if (!result.ok) {
+        setError(result.error || 'Could not reach Gift Helper right now.');
         return;
       }
 
@@ -102,8 +98,8 @@ export function GeminiConciergeDrawer({
         {
           id: `m-${Date.now()}`,
           role: 'model',
-          text: data.reply,
-          modelUsed: data.modelUsed,
+          text: result.reply,
+          modelUsed: result.modelUsed,
           timestamp: new Date().toLocaleTimeString('en-IN', {
             hour: '2-digit',
             minute: '2-digit',

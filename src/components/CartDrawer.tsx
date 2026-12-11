@@ -18,6 +18,11 @@ import {
 } from '../domain/commerce';
 import { getPaymentRailLabel } from '../domain/paymentRails';
 import {
+  createPaymentOrder,
+  validateCheckoutOrder,
+  verifyPaymentOrder,
+} from '../domain/apiClient';
+import {
   calculateSaturdayDiscountInr,
   type SaturdayOfferStatus,
 } from '../domain/saturdayOffers';
@@ -240,23 +245,20 @@ export function CartDrawer({
 
       // Pure Cash on Delivery validates directly without opening online payment gateway
       if (effectivePaymentMethod === 'COD') {
-        const res = await fetch('/api/checkout/validate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pincode: activePin,
-            shippingMode: activeShippingMode,
-            paymentMethod: 'COD',
-            saturdayPreview: saturdayOffer.isPreviewMode,
-            policy: storePolicy,
-            items,
-          }),
+        const result = await validateCheckoutOrder({
+          pincode: activePin,
+          shippingMode: activeShippingMode,
+          paymentMethod: 'COD',
+          saturdayPreview: saturdayOffer.isPreviewMode,
+          policy: storePolicy,
+          items,
         });
-        const data = await res.json();
-        if (!res.ok) {
-          setCheckoutError(data.error || 'Could not confirm your COD order.');
+        if (!result.ok) {
+          setCheckoutError(result.error || 'Could not confirm your COD order.');
           return;
         }
+        const data = result.data;
+        onPincodeChecked(activePin, data.pinInfo);
         await finalizeOrderRecord(
           {
             orderNumber: data.orderNumber,
@@ -273,24 +275,21 @@ export function CartDrawer({
         return;
       }
 
-      // Online or Hybrid 30% UPI order -> Create server-verified Razorpay order
-      const payRes = await fetch('/api/payments/create-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pincode: activePin,
-          shippingMode: activeShippingMode,
-          paymentMethod: effectivePaymentMethod,
-          saturdayPreview: saturdayOffer.isPreviewMode,
-          policy: storePolicy,
-          items,
-        }),
+      // Online or Hybrid 30% UPI order -> Create verified Razorpay / sandbox order
+      const payResult = await createPaymentOrder({
+        pincode: activePin,
+        shippingMode: activeShippingMode,
+        paymentMethod: effectivePaymentMethod,
+        saturdayPreview: saturdayOffer.isPreviewMode,
+        policy: storePolicy,
+        items,
       });
-      const payData = await payRes.json();
-      if (!payRes.ok) {
-        setCheckoutError(payData.error || 'Could not start payment checkout.');
+      if (!payResult.ok) {
+        setCheckoutError(payResult.error || 'Could not start payment checkout.');
         return;
       }
+      const payData = payResult.data;
+      onPincodeChecked(activePin, payData.pinInfo);
 
       const ctx: PendingCheckoutContext = {
         orderNumber: payData.orderNumber,
@@ -345,22 +344,17 @@ export function CartDrawer({
             razorpay_payment_id: string;
             razorpay_signature: string;
           }) => {
-            const verifyRes = await fetch('/api/payments/verify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                razorpayOrderId: response.razorpay_order_id,
-                razorpayPaymentId: response.razorpay_payment_id,
-                razorpaySignature: response.razorpay_signature,
-                paymentRail: 'RAZORPAY_EXPRESS',
-              }),
+            const verifyResult = await verifyPaymentOrder({
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+              paymentRail: 'RAZORPAY_EXPRESS',
             });
-            const verifyData = await verifyRes.json();
-            if (!verifyRes.ok) {
-              setCheckoutError(verifyData.error || 'Payment verification failed.');
+            if (!verifyResult.ok) {
+              setCheckoutError(verifyResult.error || 'Payment verification failed.');
               return;
             }
-            await finalizeOrderRecord(ctx, 'Razorpay Verified', verifyData.paymentId);
+            await finalizeOrderRecord(ctx, 'Razorpay Verified', verifyResult.data.paymentId);
           },
         });
         if (typeof rzp.on === 'function') {

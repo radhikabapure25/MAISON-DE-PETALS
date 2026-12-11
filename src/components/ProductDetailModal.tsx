@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ShieldAlert, Upload, X } from 'lucide-react';
 import { computeCompositeCartKey, formatInr } from '../domain/commerce';
+import { validateUploadedPhoto } from '../domain/apiClient';
 import { PincodeChecker } from './PincodeChecker';
+import { ProductImageStudio } from './ProductImageStudio';
 import type {
   CartLineItem,
   CustomizationPayload,
@@ -27,7 +29,6 @@ export function ProductDetailModal({
   onAddToCart,
 }: ProductDetailModalProps) {
   const [variantId, setVariantId] = useState(product?.variants[0]?.id ?? '');
-  const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [engravingText, setEngravingText] = useState('');
   const [giftNote, setGiftNote] = useState('');
   const [ribbonColor, setRibbonColor] = useState(
@@ -41,7 +42,6 @@ export function ProductDetailModal({
 
   useEffect(() => {
     setVariantId(product?.variants[0]?.id ?? '');
-    setActiveImageIndex(0);
     setRibbonColor(product?.customizationSchema.ribbonColors?.[0] ?? '');
   }, [product?.id]);
 
@@ -60,7 +60,6 @@ export function ProductDetailModal({
     product.galleryImages && product.galleryImages.length > 0
       ? product.galleryImages
       : [product.imageUrl];
-  const activeImageSrc = gallery[activeImageIndex] ?? product.imageUrl;
 
   const selectedVariant =
     product.variants.find((v) => v.id === variantId) ?? product.variants[0];
@@ -86,18 +85,14 @@ export function ProductDetailModal({
       });
       const base64Header = btoa(binary);
 
-      const res = await fetch('/api/uploads/validate-photo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileName: file.name,
-          base64Header,
-          sizeBytes: file.size,
-        }),
+      const result = await validateUploadedPhoto({
+        fileName: file.name,
+        base64Header,
+        sizeBytes: file.size,
+        headerBytes: bytes,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setPhotoError(data.error || 'Please pick a real JPG, PNG, or WebP photo.');
+      if (!result.ok) {
+        setPhotoError(result.error || 'Please pick a real JPG, PNG, or WebP photo.');
         setPhotoName(undefined);
         setPhotoPreview(undefined);
         return;
@@ -159,7 +154,7 @@ export function ProductDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#1C1412]/65 flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#1C1412]/65 flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`Customize ${product.title}`}
@@ -167,8 +162,8 @@ export function ProductDetailModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] rounded-3xl max-w-4xl w-full overflow-hidden shadow-xl my-8 text-[#4A3731] dark:text-[#F9F2EC]">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E8DDD3] dark:border-[#3A2E29]">
+      <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] rounded-3xl max-w-5xl w-full max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden shadow-xl text-[#4A3731] dark:text-[#F9F2EC]">
+        <div className="shrink-0 flex items-center justify-between px-6 py-3.5 border-b border-[#E8DDD3] dark:border-[#3A2E29]">
           <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
             {product.category} · Made by {product.sellerName}
           </p>
@@ -182,44 +177,25 @@ export function ProductDetailModal({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12">
-          {/* Left Gallery & Subtle Vendor Details */}
-          <div className="md:col-span-5 bg-[#F4ECE4] dark:bg-[#2A211D] p-6 flex flex-col justify-between gap-4">
-            <div className="space-y-3">
-              <div className="aspect-[4/3] rounded-2xl overflow-hidden bg-[#FFFDFB] dark:bg-[#191311] border border-[#E8DDD3] dark:border-[#3D312C]">
-                <img
-                  src={activeImageSrc}
-                  alt={`${product.title} — photo ${activeImageIndex + 1} of ${gallery.length}`}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-
-              {gallery.length > 1 && (
-                <div className="flex items-center gap-2" role="group" aria-label="Product photo gallery">
-                  {gallery.map((imgSrc, idx) => (
-                    <button
-                      key={`${product.id}-img-${idx}`}
-                      type="button"
-                      onClick={() => setActiveImageIndex(idx)}
-                      aria-label={`View photo ${idx + 1} of ${gallery.length} for ${product.title}`}
-                      className={`w-16 h-12 rounded-xl overflow-hidden border-2 transition-all bg-[#FFFDFB] dark:bg-[#191311] cursor-pointer ${
-                        activeImageIndex === idx
-                          ? 'border-[#8B6D62] dark:border-[#D6B8AA] ring-1 ring-[#8B6D62]/40'
-                          : 'border-transparent opacity-75 hover:opacity-100'
-                      }`}
-                    >
-                      <img
-                        src={imgSrc}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+        <div className="grid grid-cols-1 md:grid-cols-12 overflow-y-auto flex-1">
+          {/* Left Interactive Image Studio, Variations & Subtle Vendor Details */}
+          <div className="md:col-span-5 bg-[#F4ECE4] dark:bg-[#2A211D] p-5 sm:p-6 flex flex-col justify-between gap-4">
+            <ProductImageStudio
+              productId={product.id}
+              productTitle={product.title}
+              galleryImages={gallery}
+              onSelectVariationNote={
+                product.isCustomizable && product.customizationSchema.allowGiftNote
+                  ? (variationLabel) => {
+                      const prefix = `Preferred look: ${variationLabel}`;
+                      setGiftNote((prev) => {
+                        const clean = prev.replace(/^Preferred look:[^·\n]*(?:·\s*)?/i, '').trim();
+                        return clean ? `${prefix} · ${clean}`.slice(0, product.customizationSchema.maxGiftNoteChars ?? 140) : prefix;
+                      });
+                    }
+                  : undefined
+              }
+            />
 
             <div className="space-y-3">
               <div className="text-xs text-[#786259] dark:text-[#C9B7AE] space-y-2">

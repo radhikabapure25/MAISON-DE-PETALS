@@ -11,6 +11,7 @@ import {
 import type { Product } from '../domain/types';
 import type { SaturdayOfferStatus } from '../domain/saturdayOffers';
 import { formatInr } from '../domain/commerce';
+import { subscribeToStoreAlerts } from '../domain/apiClient';
 
 export interface NotificationAlertItem {
   id: string;
@@ -156,25 +157,20 @@ export function NotificationCenter({
     setSubError(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/notifications/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim(),
-          notifyNewProducts,
-          notifySaturdayOffers,
-        }),
+      const result = await subscribeToStoreAlerts({
+        email: email.trim(),
+        notifyNewProducts,
+        notifySaturdayOffers,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setSubError(data.error || 'Enter a valid email address.');
+      if (!result.ok) {
+        setSubError(result.error || 'Enter a valid email address.');
         return;
       }
       setEmail('');
       setEmailDigestPreview({
-        email: data.subscription.email,
-        subject: data.emailPreview.subject,
-        summary: data.emailPreview.summary,
+        email: result.data.subscription.email,
+        subject: result.data.emailPreview.subject,
+        summary: result.data.emailPreview.summary,
       });
     } catch {
       setSubError('Could not connect to alert service. Please try again.');

@@ -36,5 +36,5 @@ User-agent: Applebot-Extended
 Allow: /
 Disallow: /api/
 
-Sitemap: ./sitemap.xml
-# LLM Discovery: ./llms.txt and ./llms-full.txt
+Sitemap: https://radhikabapure25.github.io/MAISON-DE-PETALS/sitemap.xml
+# LLM Discovery: https://radhikabapure25.github.io/MAISON-DE-PETALS/llms.txt and llms-full.txt

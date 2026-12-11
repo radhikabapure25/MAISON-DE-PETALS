@@ -22,6 +22,7 @@ import {
   calculateSaturdayDiscountInr,
   evaluateSaturdayOffer,
 } from './src/domain/saturdayOffers.ts';
+import { computeIndianPincodeServiceability } from './src/domain/logistics.ts';
 import {
   evaluateProductionReadiness,
   validateOutboundWebhookUrl,
@@ -333,34 +334,7 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
   return true;
 }
 
-// Pan-India pin-code lookup serviceability engine (Shiprocket adapter pattern)
-const PIN_REGIONS: Record<
-  string,
-  {
-    city: string;
-    state: string;
-    transitDays: number;
-    courierName: string;
-    baseShippingInr: number;
-    codAvailable: boolean;
-  }
-> = {
-  '11': { city: 'New Delhi', state: 'Delhi NCR', transitDays: 2, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 89, codAvailable: true },
-  '12': { city: 'Gurugram', state: 'Haryana', transitDays: 2, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 89, codAvailable: true },
-  '20': { city: 'Noida', state: 'Uttar Pradesh', transitDays: 3, courierName: 'Shiprocket Express (Delhivery)', baseShippingInr: 95, codAvailable: true },
-  '30': { city: 'Jaipur', state: 'Rajasthan', transitDays: 2, courierName: 'Shiprocket Priority (Blue Dart)', baseShippingInr: 79, codAvailable: true },
-  '38': { city: 'Ahmedabad', state: 'Gujarat', transitDays: 3, courierName: 'Shiprocket Air (Xpressbees)', baseShippingInr: 95, codAvailable: true },
-  '40': { city: 'Mumbai', state: 'Maharashtra', transitDays: 2, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 89, codAvailable: true },
-  '41': { city: 'Pune', state: 'Maharashtra', transitDays: 3, courierName: 'Shiprocket Express (Delhivery)', baseShippingInr: 89, codAvailable: true },
-  '50': { city: 'Hyderabad', state: 'Telangana', transitDays: 3, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 95, codAvailable: true },
-  '56': { city: 'Bengaluru', state: 'Karnataka', transitDays: 2, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 89, codAvailable: true },
-  '60': { city: 'Chennai', state: 'Tamil Nadu', transitDays: 3, courierName: 'Shiprocket Express (DTDC Air)', baseShippingInr: 99, codAvailable: true },
-  '68': { city: 'Kochi', state: 'Kerala', transitDays: 4, courierName: 'Shiprocket Express (Delhivery)', baseShippingInr: 109, codAvailable: true },
-  '70': { city: 'Kolkata', state: 'West Bengal', transitDays: 3, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 99, codAvailable: true },
-  '78': { city: 'Guwahati', state: 'Assam', transitDays: 5, courierName: 'Shiprocket Air (Blue Dart)', baseShippingInr: 139, codAvailable: false },
-  '79': { city: 'Shillong', state: 'Meghalaya', transitDays: 6, courierName: 'Shiprocket North-East Air', baseShippingInr: 149, codAvailable: false },
-};
-
+// Pan-India pin-code lookup serviceability engine with in-memory TTL cache
 function lookupIndianPincode(pincode: string, weightGrams: number): PinCodeServiceability {
   const slab = Math.max(1, Math.ceil(weightGrams / 500));
   const cacheKey = `eta:302001:${pincode}:${slab}`;
@@ -369,48 +343,13 @@ function lookupIndianPincode(pincode: string, weightGrams: number): PinCodeServi
     return { ...cached.value, cached: true };
   }
 
-  if (pincode === '999999') {
-    return {
-      pincode,
-      serviceable: false,
-      city: 'Unknown',
-      state: 'India',
-      courierName: 'None',
-      transitDays: 0,
-      codAvailable: false,
-      baseShippingInr: 0,
-      cached: false,
-      message: 'This pin code is currently outside courier coverage.',
-    };
+  const result = computeIndianPincodeServiceability(pincode, weightGrams);
+  if (result.serviceable) {
+    etaCache.set(cacheKey, {
+      value: result,
+      expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+    });
   }
-
-  const prefix2 = pincode.slice(0, 2);
-  const region = PIN_REGIONS[prefix2] ?? {
-    city: `Tier-2 Hub (${pincode})`,
-    state: 'India',
-    transitDays: 4,
-    courierName: 'Shiprocket Surface Express (Delhivery)',
-    baseShippingInr: 109,
-    codAvailable: !pincode.startsWith('79') && !pincode.startsWith('19'),
-  };
-
-  const weightSurcharge = slab > 2 ? (slab - 2) * 35 : 0;
-  const result: PinCodeServiceability = {
-    pincode,
-    serviceable: true,
-    city: region.city,
-    state: region.state,
-    courierName: region.courierName,
-    transitDays: region.transitDays,
-    codAvailable: region.codAvailable,
-    baseShippingInr: region.baseShippingInr + weightSurcharge,
-    cached: false,
-  };
-
-  etaCache.set(cacheKey, {
-    value: result,
-    expiresAt: Date.now() + 6 * 60 * 60 * 1000,
-  });
 
   return result;
 }

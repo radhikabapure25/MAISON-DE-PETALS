@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
+  ExternalLink,
   KeyRound,
   Lock,
   Mail,
@@ -55,6 +57,7 @@ export function AuthModal() {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   useEffect(() => {
     if (!authModalOpen) return;
@@ -266,8 +269,39 @@ export function AuthModal() {
 
         <div className="p-5 sm:p-6 space-y-4">
           {(localError || authError) && (
-            <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-3.5 py-2.5">
-              {localError || authError}
+            <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-3.5 py-2.5 space-y-2">
+              <p>{localError || authError}</p>
+              {(localError || authError || '').includes('Authorized domains') && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const host =
+                        typeof window !== 'undefined' ? window.location.hostname : '';
+                      if (host && navigator.clipboard?.writeText) {
+                        void navigator.clipboard.writeText(host);
+                        setCopiedHost(true);
+                        window.setTimeout(() => setCopiedHost(false), 2500);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#2B221E] text-[#4A3731] dark:text-[#F9F2EC] border border-rose-200 dark:border-rose-800 font-semibold hover:bg-rose-100/60 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedHost
+                      ? 'Domain Copied!'
+                      : `Copy ${typeof window !== 'undefined' ? window.location.hostname : 'domain'}`}
+                  </button>
+                  <a
+                    href="https://console.firebase.google.com/project/gen-lang-client-0895712768/authentication/settings"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#8B6D62] text-white font-semibold hover:bg-[#73584E]"
+                  >
+                    Open Firebase Authorized Domains
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
