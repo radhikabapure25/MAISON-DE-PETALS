@@ -21,7 +21,14 @@ import {
   OperationType,
 } from '../lib/firebase';
 import { DEFAULT_STORE_POLICY, IMG_BIRTHDAY_HAMPER } from '../domain/catalog';
-import { isStrictAdminEmail, PRIMARY_ADMIN_EMAIL } from '../domain/commerce';
+import {
+  isActiveSubAdminEmail,
+  isStrictAdminEmail,
+  MAX_SUB_ADMINS,
+  normalizeEmail,
+  PRIMARY_ADMIN_EMAIL,
+  validateSubAdminAddition,
+} from '../domain/commerce';
 import type {
   CorporateQuoteRecord,
   OrderRecord,
@@ -29,8 +36,60 @@ import type {
   Product,
   Role,
   StorePolicy,
+  SubAdminRecord,
   UserProfileRecord,
 } from '../domain/types';
+
+const LOCAL_SUB_ADMINS_KEY = 'mdp_sub_admins_v1';
+
+function readLocalSubAdmins(): SubAdminRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SUB_ADMINS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is SubAdminRecord =>
+          Boolean(m) &&
+          typeof m.id === 'string' &&
+          typeof m.email === 'string' &&
+          typeof m.displayName === 'string' &&
+          typeof m.roleLabel === 'string' &&
+          typeof m.active === 'boolean'
+      )
+      .slice(0, MAX_SUB_ADMINS);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalSubAdmins(members: SubAdminRecord[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_SUB_ADMINS_KEY, JSON.stringify(members.slice(0, MAX_SUB_ADMINS)));
+  } catch {
+    // Ignore storage quota issues in restricted contexts
+  }
+}
+
+function parseRegistryMembers(raw: unknown): SubAdminRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      id: String(item.id || ''),
+      email: normalizeEmail(String(item.email || '')),
+      displayName: String(item.displayName || '').slice(0, 100),
+      roleLabel: String(item.roleLabel || 'Store Sub-Admin').slice(0, 60),
+      active: Boolean(item.active),
+      addedBy: PRIMARY_ADMIN_EMAIL,
+      addedAtIso: String(item.addedAtIso || new Date().toISOString()),
+    }))
+    .filter((m) => m.id.length > 0 && m.email.length >= 3 && m.displayName.length > 0)
+    .slice(0, MAX_SUB_ADMINS);
+}
 
 export interface OtpChallengeResponse {
   ok: boolean;
@@ -54,7 +113,11 @@ interface AuthContextValue {
   credentialUser: CredentialUserSession | null;
   isAuthenticated: boolean;
   isAdmin: boolean;
+  isPrimaryAdmin: boolean;
+  isSubAdmin: boolean;
   isCloudAdminSynced: boolean;
+  subAdmins: SubAdminRecord[];
+  subAdminNotice: string | null;
   authMethod: 'google' | 'github' | 'credentials' | 'otp' | null;
   otpVerified: boolean;
   profile: UserProfileRecord | null;
@@ -170,6 +233,9 @@ interface AuthContextValue {
   updateStorePolicy: (policy: StorePolicy) => Promise<void>;
   approveSellerRole: (targetUid: string, approved: boolean) => Promise<void>;
   requestSellerOnboarding: (studioName: string, pickupPincode: string) => Promise<void>;
+  addSubAdmin: (input: { email: string; displayName: string; roleLabel?: string }) => Promise<void>;
+  toggleSubAdminActive: (subAdminId: string) => Promise<void>;
+  removeSubAdmin: (subAdminId: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -198,6 +264,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sellerProducts, setSellerProducts] = useState<Product[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfileRecord[]>([]);
   const [storePolicy, setStorePolicy] = useState<StorePolicy>(DEFAULT_STORE_POLICY);
+  const [subAdmins, setSubAdmins] = useState<SubAdminRecord[]>(() => readLocalSubAdmins());
+  const [isCloudSubAdmin, setIsCloudSubAdmin] = useState(false);
+  const [subAdminNotice, setSubAdminNotice] = useState<string | null>(null);
 
   // Sync global store policy (publicly readable get on /storeConfig/policy)
   useEffect(() => {
@@ -226,11 +295,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(null);
 
       if (!firebaseUser) {
+        setIsCloudSubAdmin(false);
         if (!credentialUserRef.current) {
           setProfile(null);
           setOrders([]);
           setQuotes([]);
           setAllUsers([]);
+          setSubAdminNotice(null);
           setActiveWorkspaceRole('CUSTOMER');
           setAuthMethod(null);
         }
@@ -238,19 +309,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const detectedProvider =
-        firebaseUser.providerData[0]?.providerId === 'github.com' ? 'github' : 'google';
+      const isGoogleProvider = firebaseUser.providerData.some(
+        (p) => p.providerId === 'google.com'
+      );
+      const detectedProvider = isGoogleProvider
+        ? 'google'
+        : firebaseUser.providerData[0]?.providerId === 'github.com'
+        ? 'github'
+        : 'google';
       setAuthMethod(detectedProvider);
       const userRef = doc(db, 'users', firebaseUser.uid);
 
       try {
-        const snap = await getDoc(userRef);
-        const isSoleAdmin = Boolean(
+        const isSolePrimary = Boolean(
           firebaseUser.emailVerified && isStrictAdminEmail(firebaseUser.email)
         );
+        let verifiedSubAdmin = false;
+
+        if (isSolePrimary || isGoogleProvider) {
+          try {
+            const regSnap = await getDoc(doc(db, 'adminTeam', 'registry'));
+            if (regSnap.exists()) {
+              const regData = regSnap.data();
+              const parsedMembers = parseRegistryMembers(regData.members);
+              const activeEmails: string[] = Array.isArray(regData.activeEmails)
+                ? regData.activeEmails.map((e: unknown) => normalizeEmail(String(e)))
+                : parsedMembers.filter((m) => m.active).map((m) => normalizeEmail(m.email));
+              setSubAdmins(parsedMembers);
+              if (!isSolePrimary && isGoogleProvider && firebaseUser.emailVerified) {
+                verifiedSubAdmin = isActiveSubAdminEmail(firebaseUser.email, activeEmails);
+              }
+            } else if (isSolePrimary) {
+              setSubAdmins([]);
+            }
+          } catch {
+            // Expected permission-denied for non-admin customers — keep sub-admin roster private
+          }
+        } else {
+          const localActive = readLocalSubAdmins()
+            .filter((m) => m.active)
+            .map((m) => m.email);
+          if (isActiveSubAdminEmail(firebaseUser.email, localActive)) {
+            setSubAdminNotice(
+              'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+            );
+          } else {
+            setSubAdminNotice(null);
+          }
+        }
+
+        if (isSolePrimary || verifiedSubAdmin) {
+          setSubAdminNotice(null);
+        }
+        setIsCloudSubAdmin(verifiedSubAdmin);
+
+        const hasAdminPrivilege = isSolePrimary || verifiedSubAdmin;
+        const snap = await getDoc(userRef);
 
         if (!snap.exists()) {
-          const initialRoles: Role[] = isSoleAdmin
+          const initialRoles: Role[] = hasAdminPrivilege
             ? ['CUSTOMER', 'SELLER', 'ADMIN']
             : ['CUSTOMER'];
 
@@ -259,8 +376,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             displayName: (firebaseUser.displayName || 'Maison de Petals Member').slice(0, 100),
             email: (firebaseUser.email || 'member@maisondepetals.in').slice(0, 180),
             roles: initialRoles,
-            sellerApproved: isSoleAdmin,
-            ...(isSoleAdmin
+            sellerApproved: hasAdminPrivilege,
+            ...(isSolePrimary
               ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
               : {}),
             createdAt: serverTimestamp(),
@@ -272,15 +389,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             displayName: String(payload.displayName),
             email: String(payload.email),
             roles: initialRoles,
-            sellerApproved: isSoleAdmin,
-            sellerStudioName: isSoleAdmin ? 'Maison de Petals Atelier' : undefined,
-            pickupPincode: isSoleAdmin ? '302001' : undefined,
+            sellerApproved: hasAdminPrivilege,
+            sellerStudioName: isSolePrimary ? 'Maison de Petals Atelier' : undefined,
+            pickupPincode: isSolePrimary ? '302001' : undefined,
           });
         } else {
           const data = snap.data();
           const rawRoles: Role[] = Array.isArray(data.roles) ? (data.roles as Role[]) : ['CUSTOMER'];
-          // Strictly enforce single-email Admin lock on client profile hydration as well
-          const sanitizedRoles: Role[] = isSoleAdmin
+          const sanitizedRoles: Role[] = hasAdminPrivilege
             ? Array.from(new Set<Role>([...rawRoles, 'CUSTOMER', 'SELLER', 'ADMIN']))
             : rawRoles.filter((r) => r !== 'ADMIN');
           if (sanitizedRoles.length === 0) sanitizedRoles.push('CUSTOMER');
@@ -290,7 +406,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             displayName: String(data.displayName),
             email: String(data.email),
             roles: sanitizedRoles,
-            sellerApproved: isSoleAdmin ? true : Boolean(data.sellerApproved),
+            sellerApproved: hasAdminPrivilege ? true : Boolean(data.sellerApproved),
             sellerStudioName: data.sellerStudioName ? String(data.sellerStudioName) : undefined,
             pickupPincode: data.pickupPincode ? String(data.pickupPincode) : undefined,
           });
@@ -310,7 +426,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authReady || !user || !profile) return;
 
-    const isAdminUser = Boolean(user.emailVerified && isStrictAdminEmail(user.email));
+    const isPrimaryCloud = Boolean(user.emailVerified && isStrictAdminEmail(user.email));
+    const isAdminUser = isPrimaryCloud || isCloudSubAdmin;
     const isSellerUser = profile.roles.includes('SELLER') && profile.sellerApproved;
 
     const unsubscribers: Array<() => void> = [];
@@ -475,12 +592,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         )
       );
+      unsubscribers.push(
+        onSnapshot(
+          doc(db, 'adminTeam', 'registry'),
+          (snapshot) => {
+            if (!snapshot.exists()) {
+              setSubAdmins([]);
+              if (!isPrimaryCloud) setIsCloudSubAdmin(false);
+              return;
+            }
+            const regData = snapshot.data();
+            const parsedMembers = parseRegistryMembers(regData.members);
+            const activeEmails: string[] = Array.isArray(regData.activeEmails)
+              ? regData.activeEmails.map((e: unknown) => normalizeEmail(String(e)))
+              : parsedMembers.filter((m) => m.active).map((m) => normalizeEmail(m.email));
+            setSubAdmins(parsedMembers);
+            if (!isPrimaryCloud) {
+              const stillActive = isActiveSubAdminEmail(user.email, activeEmails);
+              setIsCloudSubAdmin(stillActive);
+            }
+          },
+          () => {
+            if (!isPrimaryCloud) setIsCloudSubAdmin(false);
+          }
+        )
+      );
     }
 
     return () => {
       unsubscribers.forEach((fn) => fn());
     };
-  }, [authReady, user, profile, activeWorkspaceRole]);
+  }, [authReady, user, profile, activeWorkspaceRole, isCloudSubAdmin]);
 
   const signInWithGoogle = async (): Promise<boolean> => {
     setAuthError(null);
@@ -541,6 +683,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const sessionUser = data.user as CredentialUserSession;
     const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const localActiveEmails = readLocalSubAdmins()
+      .filter((m) => m.active)
+      .map((m) => m.email);
+    if (!isAdminSession && isActiveSubAdminEmail(sessionUser.email, localActiveEmails)) {
+      setSubAdminNotice(
+        'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+      );
+    } else {
+      setSubAdminNotice(null);
+    }
     const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
@@ -584,6 +736,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const sessionUser = data.user as CredentialUserSession;
     const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const localActiveEmails = readLocalSubAdmins()
+      .filter((m) => m.active)
+      .map((m) => m.email);
+    if (!isAdminSession && isActiveSubAdminEmail(sessionUser.email, localActiveEmails)) {
+      setSubAdminNotice(
+        'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+      );
+    } else {
+      setSubAdminNotice(null);
+    }
     const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
@@ -648,6 +810,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const sessionUser = data.user as CredentialUserSession;
     const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const localActiveEmails = readLocalSubAdmins()
+      .filter((m) => m.active)
+      .map((m) => m.email);
+    if (!isAdminSession && isActiveSubAdminEmail(sessionUser.email, localActiveEmails)) {
+      setSubAdminNotice(
+        'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
+      );
+    } else {
+      setSubAdminNotice(null);
+    }
     const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
@@ -677,6 +849,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSessionToken(null);
     setAuthMethod(null);
     setGoogleOtpVerified(false);
+    setIsCloudSubAdmin(false);
+    setSubAdminNotice(null);
     setProfile(null);
     setOrders([]);
     setQuotes([]);
@@ -686,10 +860,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAuthenticated = Boolean(user || credentialUser);
   const otpVerified = Boolean(credentialUser?.otpVerified || googleOtpVerified);
-  const isCloudAdminSynced = Boolean(user?.emailVerified && isStrictAdminEmail(user.email));
-  const isAdmin = Boolean(
-    isCloudAdminSynced || (!user && credentialUser && isStrictAdminEmail(credentialUser.email))
+  const isPrimaryAdmin = Boolean(
+    (user?.emailVerified && isStrictAdminEmail(user.email)) ||
+      (!user && credentialUser && isStrictAdminEmail(credentialUser.email))
   );
+  const isSubAdmin = Boolean(!isPrimaryAdmin && isCloudSubAdmin);
+  const isCloudAdminSynced = Boolean(
+    user?.emailVerified && (isStrictAdminEmail(user.email) || isCloudSubAdmin)
+  );
+  const isAdmin = isPrimaryAdmin || isSubAdmin;
 
   // Never let a non-admin session stay on the ADMIN workspace tab
   useEffect(() => {
@@ -700,7 +879,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const assertAdmin = () => {
     if (!isAdmin) {
-      throw new Error(`Admin actions are strictly restricted to ${PRIMARY_ADMIN_EMAIL}.`);
+      throw new Error(
+        `Admin actions are restricted to ${PRIMARY_ADMIN_EMAIL} and verified Google Sub-Admins.`
+      );
+    }
+  };
+
+  const assertPrimaryAdmin = () => {
+    if (!isPrimaryAdmin) {
+      throw new Error(
+        `Only the Primary Owner Admin (${PRIMARY_ADMIN_EMAIL}) can add, pause, or remove Sub-Admins.`
+      );
     }
   };
 
@@ -1144,6 +1333,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const target = allUsers.find((u) => u.uid === targetUid);
     if (!target) return;
     const isTargetPrimaryAdmin = isStrictAdminEmail(target.email);
+    if (!isPrimaryAdmin && isTargetPrimaryAdmin) {
+      throw new Error('Sub-Admins cannot modify the Primary Owner Admin account.');
+    }
     const baseRoles = target.roles.filter((r) => (isTargetPrimaryAdmin ? true : r !== 'ADMIN'));
     const nextRoles: Role[] = approved
       ? Array.from(new Set<Role>([...baseRoles, 'SELLER']))
@@ -1185,6 +1377,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!target) return;
 
     const isTargetPrimaryAdmin = isStrictAdminEmail(target.email);
+    if (!isPrimaryAdmin && isTargetPrimaryAdmin) {
+      throw new Error('Sub-Admins cannot modify the Primary Owner Admin account.');
+    }
     const baseRoles = target.roles.filter((r) => (isTargetPrimaryAdmin ? true : r !== 'ADMIN'));
     const nextRoles: Role[] = updates.sellerApproved
       ? Array.from(new Set<Role>([...baseRoles, 'SELLER']))
@@ -1355,6 +1550,67 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const persistSubAdminRoster = async (nextMembers: SubAdminRecord[]) => {
+    const cleanMembers: SubAdminRecord[] = nextMembers.slice(0, MAX_SUB_ADMINS).map((m) => ({
+      id: m.id.slice(0, 64),
+      email: normalizeEmail(m.email).slice(0, 180),
+      displayName: m.displayName.trim().slice(0, 100),
+      roleLabel: m.roleLabel.trim().slice(0, 60) || 'Store Sub-Admin',
+      active: Boolean(m.active),
+      addedBy: PRIMARY_ADMIN_EMAIL,
+      addedAtIso: m.addedAtIso.slice(0, 40),
+    }));
+    const activeEmails = cleanMembers
+      .filter((m) => m.active)
+      .map((m) => normalizeEmail(m.email));
+
+    setSubAdmins(cleanMembers);
+    writeLocalSubAdmins(cleanMembers);
+
+    if (!user) return;
+    const path = 'adminTeam/registry';
+    try {
+      await setDoc(doc(db, 'adminTeam', 'registry'), {
+        activeEmails,
+        members: cleanMembers,
+        maxSubAdmins: MAX_SUB_ADMINS,
+        updatedBy: PRIMARY_ADMIN_EMAIL,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+  };
+
+  const addSubAdmin = async (input: {
+    email: string;
+    displayName: string;
+    roleLabel?: string;
+  }) => {
+    assertPrimaryAdmin();
+    const validation = validateSubAdminAddition(input, subAdmins);
+    if (!validation.ok) {
+      throw new Error(validation.error);
+    }
+    await persistSubAdminRoster([...subAdmins, validation.record]);
+  };
+
+  const toggleSubAdminActive = async (subAdminId: string) => {
+    assertPrimaryAdmin();
+    const exists = subAdmins.some((m) => m.id === subAdminId);
+    if (!exists) return;
+    const nextMembers = subAdmins.map((m) =>
+      m.id === subAdminId ? { ...m, active: !m.active } : m
+    );
+    await persistSubAdminRoster(nextMembers);
+  };
+
+  const removeSubAdmin = async (subAdminId: string) => {
+    assertPrimaryAdmin();
+    const nextMembers = subAdmins.filter((m) => m.id !== subAdminId);
+    await persistSubAdminRoster(nextMembers);
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -1362,7 +1618,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         credentialUser,
         isAuthenticated,
         isAdmin,
+        isPrimaryAdmin,
+        isSubAdmin,
         isCloudAdminSynced,
+        subAdmins,
+        subAdminNotice,
         authMethod,
         otpVerified,
         profile,
@@ -1402,6 +1662,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateStorePolicy,
         approveSellerRole,
         requestSellerOnboarding,
+        addSubAdmin,
+        toggleSubAdminActive,
+        removeSubAdmin,
       }}
     >
       {children}

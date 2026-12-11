@@ -1,0 +1,6 @@
+{
+  "firestore": {
+    "database": "ai-studio-maisondepetals-a631dfc3-71ea-42e9-ba31-0f53241bd43a",
+    "rules": "firestore.rules"
+  }
+}

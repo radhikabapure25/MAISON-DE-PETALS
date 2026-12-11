@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
 const rootDir = fileURLToPath(new URL('.', import.meta.url));
 
@@ -14,8 +14,15 @@ function normalizeBasePath(raw?: string): string {
   return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
 }
 
-export default defineConfig(() => {
-  const base = normalizeBasePath(process.env.VITE_BASE_PATH);
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, rootDir, '');
+  const base = normalizeBasePath(env.VITE_BASE_PATH || process.env.VITE_BASE_PATH);
+  const mapsApiKey =
+    env.VITE_GOOGLE_MAPS_API_KEY ||
+    env.GOOGLE_MAPS_API_KEY ||
+    process.env.VITE_GOOGLE_MAPS_API_KEY ||
+    process.env.GOOGLE_MAPS_API_KEY ||
+    '';
 
   return {
     base,
@@ -52,9 +59,7 @@ export default defineConfig(() => {
       },
     },
     define: {
-      'process.env.GOOGLE_MAPS_API_KEY': JSON.stringify(
-        process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || ''
-      ),
+      'process.env.GOOGLE_MAPS_API_KEY': JSON.stringify(mapsApiKey),
     },
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'motion/react', '@vis.gl/react-google-maps'],

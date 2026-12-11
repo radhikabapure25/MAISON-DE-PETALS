@@ -6,17 +6,25 @@ import {
   Eye,
   EyeOff,
   Package,
+  PauseCircle,
+  PlayCircle,
   Plus,
   Search,
   Settings,
   Shield,
   ShoppingBag,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { formatInr, isValidIndianPincode, PRIMARY_ADMIN_EMAIL } from '../domain/commerce';
+import {
+  formatInr,
+  isValidIndianPincode,
+  MAX_SUB_ADMINS,
+  PRIMARY_ADMIN_EMAIL,
+} from '../domain/commerce';
 import type {
   CorporateQuoteRecord,
   FulfillmentType,
@@ -32,7 +40,7 @@ interface AdminDashboardProps {
   onOpenDocs: () => void;
 }
 
-type AdminSection = 'products' | 'orders' | 'users' | 'quotes' | 'policy';
+type AdminSection = 'products' | 'orders' | 'users' | 'quotes' | 'subadmins' | 'policy';
 
 const CATEGORIES: ProductCategory[] = [
   'Bouquets',
@@ -60,7 +68,10 @@ const QUOTE_STATUSES: CorporateQuoteRecord['status'][] = [
 export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps) {
   const {
     isAdmin,
+    isPrimaryAdmin,
+    isSubAdmin,
     isCloudAdminSynced,
+    subAdmins,
     signInWithGoogle,
     profile,
     orders,
@@ -81,6 +92,9 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     updateAdminCorporateQuote,
     deleteAdminCorporateQuote,
     updateStorePolicy,
+    addSubAdmin,
+    toggleSubAdminActive,
+    removeSubAdmin,
   } = useAuth();
 
   const [section, setSection] = useState<AdminSection>('products');
@@ -166,6 +180,12 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
   const [policyDepositPct, setPolicyDepositPct] = useState(storePolicy.hybridDepositPercent);
   const [policyFreeShipping, setPolicyFreeShipping] = useState(storePolicy.freeShippingThresholdInr);
 
+  // --- Sub-Admin Team Form State (up to 10 Google accounts) ---
+  const [newSubEmail, setNewSubEmail] = useState('');
+  const [newSubName, setNewSubName] = useState('');
+  const [newSubRole, setNewSubRole] = useState('Operations Lead');
+  const [subSubmitting, setSubSubmitting] = useState(false);
+
   const flash = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
     window.setTimeout(() => {
@@ -228,7 +248,7 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     );
   }, [quotes, quoteSearch]);
 
-  // Strict single-email admin guard
+  // Strict Primary Admin + verified Google Sub-Admin guard
   if (!isAdmin) {
     return (
       <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-8 text-center space-y-2">
@@ -237,8 +257,9 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
           Restricted Admin Dashboard
         </p>
         <p className="text-sm text-[#786259] dark:text-[#C9B7AE] max-w-md mx-auto">
-          Admin role, dashboard access, and CRUD operations are locked exclusively to{' '}
-          <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong>.
+          Admin dashboard access is reserved for{' '}
+          <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong> and
+          up to {MAX_SUB_ADMINS} authorized Sub-Admins signed in with their Google accounts.
         </p>
       </div>
     );
@@ -483,22 +504,78 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     }
   };
 
+  const handleAddSubAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubSubmitting(true);
+    try {
+      await addSubAdmin({
+        email: newSubEmail,
+        displayName: newSubName,
+        roleLabel: newSubRole,
+      });
+      setNewSubEmail('');
+      setNewSubName('');
+      setNewSubRole('Operations Lead');
+      flash(
+        'ok',
+        'Sub-Admin added! They can now sign in via Continue with Google to access this dashboard.'
+      );
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to add Sub-Admin.');
+    } finally {
+      setSubSubmitting(false);
+    }
+  };
+
+  const handleToggleSubAdmin = async (id: string, currentActive: boolean, name: string) => {
+    try {
+      await toggleSubAdminActive(id);
+      flash(
+        'ok',
+        currentActive
+          ? `${name} paused — their Google Sub-Admin access is suspended.`
+          : `${name} reactivated — their Google Sub-Admin access is restored.`
+      );
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to update Sub-Admin status.');
+    }
+  };
+
+  const handleRemoveSubAdmin = async (id: string, name: string) => {
+    try {
+      await removeSubAdmin(id);
+      setConfirmDeleteKey(null);
+      flash('ok', `${name} removed from the Sub-Admin team.`);
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Unable to remove Sub-Admin.');
+    }
+  };
+
   const navItems: Array<{
     id: AdminSection;
     label: string;
-    count?: number;
+    badge?: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'products', label: 'Products', count: sellerProducts.length, icon: Package },
-    { id: 'orders', label: 'Orders', count: orders.length, icon: ShoppingBag },
-    { id: 'users', label: 'Users & Sellers', count: allUsers.length, icon: Users },
-    { id: 'quotes', label: 'Bulk Quotes', count: quotes.length, icon: Briefcase },
+    { id: 'products', label: 'Products', badge: String(sellerProducts.length), icon: Package },
+    { id: 'orders', label: 'Orders', badge: String(orders.length), icon: ShoppingBag },
+    { id: 'users', label: 'Users & Sellers', badge: String(allUsers.length), icon: Users },
+    { id: 'quotes', label: 'Bulk Quotes', badge: String(quotes.length), icon: Briefcase },
+    {
+      id: 'subadmins',
+      label: 'Sub-Admins',
+      badge: `${subAdmins.length}/${MAX_SUB_ADMINS}`,
+      icon: UserPlus,
+    },
     { id: 'policy', label: 'Store Policy', icon: Settings },
   ];
 
+  const activeSubAdminCount = subAdmins.filter((m) => m.active).length;
+  const remainingSubSlots = Math.max(0, MAX_SUB_ADMINS - subAdmins.length);
+
   return (
     <div className="space-y-6">
-      {/* Verified Single-Email Admin Banner */}
+      {/* Verified Admin Console Banner */}
       <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="p-2.5 rounded-xl bg-[#F4ECE4] dark:bg-[#2E2420] text-[#8B6D62] dark:text-[#D6B8AA] shrink-0">
@@ -506,17 +583,23 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#8B6D62] dark:text-[#D6B8AA]">
-              Owner Admin Console · Single-Email Lock
+              {isPrimaryAdmin
+                ? `Primary Owner Admin · ${subAdmins.length}/${MAX_SUB_ADMINS} Google Sub-Admins`
+                : `Google Sub-Admin · Authorized by ${PRIMARY_ADMIN_EMAIL}`}
             </p>
             <h2 className="font-display text-2xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
               Maison de Petals Admin Dashboard
             </h2>
             <p className="text-xs text-[#786259] dark:text-[#C9B7AE] mt-0.5">
-              Authorized exclusively for{' '}
-              <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong>
-              {isCloudAdminSynced
+              Signed in as{' '}
+              <strong className="text-[#4A3731] dark:text-[#F9F2EC]">
+                {profile?.email || PRIMARY_ADMIN_EMAIL}
+              </strong>
+              {isSubAdmin
+                ? ' · Verified via Google Account (Store CRUD Enabled)'
+                : isCloudAdminSynced
                 ? ' · Connected live to Cloud Firestore'
-                : ' · Local admin session (Sign in with Google to sync changes directly to Cloud Firestore)'}
+                : ' · Local admin session (Sign in with Google to sync changes & Sub-Admins to Cloud Firestore)'}
             </p>
           </div>
         </div>
@@ -627,8 +710,8 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
             >
               <Icon className="w-4 h-4" />
               <span>{item.label}</span>
-              {typeof item.count === 'number' && (
-                <span className="font-mono text-[11px] opacity-80">({item.count})</span>
+              {item.badge !== undefined && (
+                <span className="font-mono text-[11px] opacity-80">({item.badge})</span>
               )}
             </button>
           );
@@ -1482,10 +1565,17 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
           </div>
 
           <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
-            Admin privileges cannot be assigned to other accounts —{' '}
-            <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong> is
-            permanently the sole administrator. You can approve/revoke Seller access, edit workshop
-            details, or delete non-admin accounts below.
+            Primary Owner Admin is permanently locked to{' '}
+            <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong>.
+            To invite up to {MAX_SUB_ADMINS} Google-authenticated Sub-Admins, open the{' '}
+            <button
+              type="button"
+              onClick={() => setSection('subadmins')}
+              className="font-semibold text-[#8B6D62] dark:text-[#D6B8AA] underline cursor-pointer"
+            >
+              Sub-Admins ({subAdmins.length}/{MAX_SUB_ADMINS})
+            </button>{' '}
+            tab.
           </p>
 
           <div className="space-y-3">
@@ -1602,39 +1692,43 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void approveSellerRole(member.uid, !member.sellerApproved).then(() =>
-                              flash(
-                                'ok',
-                                member.sellerApproved
-                                  ? `Seller role revoked for ${member.displayName}.`
-                                  : `Seller role approved for ${member.displayName}.`
-                              )
-                            )
-                          }
-                          className="px-3 py-1.5 text-xs font-medium border border-[#8B6D62] text-[#8B6D62] dark:text-[#D6B8AA] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
-                        >
-                          {member.sellerApproved ? 'Revoke Seller' : 'Approve Seller'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingUserId(member.uid);
-                            setEditUserForm({
-                              displayName: member.displayName,
-                              sellerStudioName: member.sellerStudioName || '',
-                              pickupPincode: member.pickupPincode || '',
-                              sellerApproved: member.sellerApproved,
-                            });
-                          }}
-                          aria-label={`Edit user ${member.displayName}`}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#E8DDD3] dark:border-[#3D312C] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Edit
-                        </button>
+                        {(!isPrimaryAdminRow || isPrimaryAdmin) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void approveSellerRole(member.uid, !member.sellerApproved).then(() =>
+                                  flash(
+                                    'ok',
+                                    member.sellerApproved
+                                      ? `Seller role revoked for ${member.displayName}.`
+                                      : `Seller role approved for ${member.displayName}.`
+                                  )
+                                )
+                              }
+                              className="px-3 py-1.5 text-xs font-medium border border-[#8B6D62] text-[#8B6D62] dark:text-[#D6B8AA] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
+                            >
+                              {member.sellerApproved ? 'Revoke Seller' : 'Approve Seller'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUserId(member.uid);
+                                setEditUserForm({
+                                  displayName: member.displayName,
+                                  sellerStudioName: member.sellerStudioName || '',
+                                  pickupPincode: member.pickupPincode || '',
+                                  sellerApproved: member.sellerApproved,
+                                });
+                              }}
+                              aria-label={`Edit user ${member.displayName}`}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#E8DDD3] dark:border-[#3D312C] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Edit
+                            </button>
+                          </>
+                        )}
                         {!isPrimaryAdminRow &&
                           (confirmDeleteKey === deleteKey ? (
                             <div className="inline-flex items-center gap-1.5">
@@ -1963,7 +2057,244 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         </section>
       )}
 
-      {/* ==================== 5. STORE POLICY ==================== */}
+      {/* ==================== 5. GOOGLE SUB-ADMINS (UP TO 10) ==================== */}
+      {section === 'subadmins' && (
+        <section className="space-y-5">
+          {/* Capacity Overview Card */}
+          <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                  Google-Authenticated Sub-Admin Team ({subAdmins.length}/{MAX_SUB_ADMINS})
+                </h3>
+                <p className="text-xs text-[#786259] dark:text-[#C9B7AE] mt-1">
+                  Invited Sub-Admins must sign in using their <strong>Google Account</strong>{' '}
+                  (verified email via Google OAuth). Active Sub-Admins can manage products, orders,
+                  users, bulk quotes, and store policy — only Primary Owner Admin (
+                  <strong>{PRIMARY_ADMIN_EMAIL}</strong>) can add, pause, or remove Sub-Admins.
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <p className="font-mono text-lg font-semibold text-[#4A3731] dark:text-[#F9F2EC] tabular-nums">
+                  {activeSubAdminCount} Active · {remainingSubSlots} Slots Left
+                </p>
+                <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
+                  Strict Firestore cap: max {MAX_SUB_ADMINS} people
+                </p>
+              </div>
+            </div>
+
+            {/* Slot Usage Bar */}
+            <div className="w-full h-2.5 rounded-full bg-[#F4ECE4] dark:bg-[#2B221E] overflow-hidden">
+              <div
+                className="h-full bg-[#8B6D62] dark:bg-[#D6B8AA] transition-all duration-300"
+                style={{ width: `${Math.min(100, (subAdmins.length / MAX_SUB_ADMINS) * 100)}%` }}
+              />
+            </div>
+
+            {!isPrimaryAdmin && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                You are viewing the Sub-Admin roster in read-only mode. Only Primary Owner Admin (
+                <strong>{PRIMARY_ADMIN_EMAIL}</strong>) can add, pause, or remove Sub-Admins.
+              </div>
+            )}
+          </div>
+
+          {/* Add Sub-Admin Form (Primary Owner Admin Only) */}
+          {isPrimaryAdmin && (
+            <form
+              onSubmit={(e) => void handleAddSubAdmin(e)}
+              className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-display text-lg font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                  Invite New Google Sub-Admin
+                </h4>
+                {remainingSubSlots === 0 && (
+                  <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">
+                    All {MAX_SUB_ADMINS} slots filled — remove a member to add another
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <label htmlFor="subadmin-email" className="block font-medium mb-1">
+                    Google Account Email
+                  </label>
+                  <input
+                    id="subadmin-email"
+                    type="email"
+                    required
+                    disabled={remainingSubSlots === 0 || subSubmitting}
+                    value={newSubEmail}
+                    onChange={(e) => setNewSubEmail(e.target.value)}
+                    placeholder="e.g., operations@gmail.com"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="subadmin-name" className="block font-medium mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    id="subadmin-name"
+                    type="text"
+                    required
+                    disabled={remainingSubSlots === 0 || subSubmitting}
+                    value={newSubName}
+                    onChange={(e) => setNewSubName(e.target.value)}
+                    placeholder="e.g., Aarav Mehta"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="subadmin-role" className="block font-medium mb-1">
+                    Role / Responsibility
+                  </label>
+                  <input
+                    id="subadmin-role"
+                    type="text"
+                    disabled={remainingSubSlots === 0 || subSubmitting}
+                    value={newSubRole}
+                    onChange={(e) => setNewSubRole(e.target.value)}
+                    placeholder="Operations Lead / Catalog Manager"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
+                  Once added, ask them to open <strong>Sign In → Continue with Google</strong> using
+                  the exact email above.
+                </p>
+                <button
+                  type="submit"
+                  disabled={remainingSubSlots === 0 || subSubmitting}
+                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  {subSubmitting ? 'Saving…' : 'Add Google Sub-Admin'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Sub-Admin Roster List */}
+          {subAdmins.length === 0 ? (
+            <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-8 text-center space-y-2">
+              <UserPlus className="w-7 h-7 text-[#9B857B] mx-auto" />
+              <p className="font-display text-lg text-[#4A3731] dark:text-[#F9F2EC]">
+                No Sub-Admins invited yet
+              </p>
+              <p className="text-xs text-[#786259] dark:text-[#C9B7AE] max-w-md mx-auto">
+                Add up to {MAX_SUB_ADMINS} trusted team members above. Each Sub-Admin authenticates
+                with their Google account and gets real-time store CRUD access.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {subAdmins.map((member, index) => {
+                const deleteKey = `subadmin:${member.id}`;
+                return (
+                  <div
+                    key={member.id}
+                    className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-[#8B6D62] dark:text-[#D6B8AA]">
+                          #{index + 1}
+                        </span>
+                        <p className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                          {member.displayName}
+                        </p>
+                        <span
+                          className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                            member.active
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {member.active ? 'Active' : 'Paused'}
+                        </span>
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4ECE4] dark:bg-[#2E2420] text-[#786259] dark:text-[#D6B8AA]">
+                          Google Login Required
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
+                        <span className="font-mono text-[#4A3731] dark:text-[#E5D7CE]">
+                          {member.email}
+                        </span>{' '}
+                        · {member.roleLabel} · Added{' '}
+                        {new Date(member.addedAtIso).toLocaleDateString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </p>
+                    </div>
+
+                    {isPrimaryAdmin && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleSubAdmin(member.id, member.active, member.displayName)
+                          }
+                          aria-label={`${member.active ? 'Pause' : 'Reactivate'} ${member.displayName}`}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#8B6D62] text-[#8B6D62] dark:text-[#D6B8AA] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
+                        >
+                          {member.active ? (
+                            <PauseCircle className="w-3.5 h-3.5" />
+                          ) : (
+                            <PlayCircle className="w-3.5 h-3.5" />
+                          )}
+                          {member.active ? 'Pause' : 'Reactivate'}
+                        </button>
+
+                        {confirmDeleteKey === deleteKey ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleRemoveSubAdmin(member.id, member.displayName)
+                              }
+                              className="px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-full hover:bg-rose-800 cursor-pointer"
+                            >
+                              Confirm Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(null)}
+                              className="px-2.5 py-1.5 text-xs border border-[#E8DDD3] dark:border-[#3D312C] rounded-full cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(deleteKey)}
+                            aria-label={`Remove ${member.displayName}`}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== 6. STORE POLICY ==================== */}
       {section === 'policy' && (
         <section className="space-y-6">
           <form

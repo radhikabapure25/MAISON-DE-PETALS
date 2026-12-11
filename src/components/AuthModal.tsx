@@ -282,8 +282,8 @@ export function AuthModal() {
           {tab === 'google' && (
             <div className="space-y-4">
               <p className="text-xs text-[#786259] dark:text-[#C9B7AE] leading-relaxed">
-                Sign in with your Google account in 1 tap to sync your orders, unlock Seller
-                Studio, or manage Admin settings across any device.
+                Sign in with your Google account in 1 tap to sync orders, open Seller Studio, or
+                unlock the Admin Dashboard (required for Primary Admin &amp; invited Sub-Admins).
               </p>
 
               <button

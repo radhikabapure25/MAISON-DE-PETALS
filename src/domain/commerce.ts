@@ -388,13 +388,109 @@ export function validateCheckoutPaymentMethod(
 }
 
 /**
- * Sole authorized Admin email for Maison de Petals.
- * Admin role, dashboard visibility, and CRUD mutations are locked exclusively to this email.
+ * Primary Owner Admin email for Maison de Petals.
+ * Primary Admin has full control including managing up to 10 Google-authenticated Sub-Admins.
  */
 export const PRIMARY_ADMIN_EMAIL = 'bapureradhika6@gmail.com';
+export const MAX_SUB_ADMINS = 10;
+
+export function normalizeEmail(email?: string | null): string {
+  return (email || '').trim().toLowerCase();
+}
 
 export function isStrictAdminEmail(email?: string | null): boolean {
-  return Boolean(email && email.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL);
+  return normalizeEmail(email) === PRIMARY_ADMIN_EMAIL;
+}
+
+export function isValidEmailFormat(email: string): boolean {
+  const normalized = normalizeEmail(email);
+  return (
+    normalized.length >= 5 &&
+    normalized.length <= 180 &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)
+  );
+}
+
+export function isActiveSubAdminEmail(
+  email?: string | null,
+  activeSubAdminEmails?: string[]
+): boolean {
+  const normalized = normalizeEmail(email);
+  if (!normalized || normalized === PRIMARY_ADMIN_EMAIL || !activeSubAdminEmails?.length) {
+    return false;
+  }
+  return activeSubAdminEmails.some((e) => normalizeEmail(e) === normalized);
+}
+
+export function validateSubAdminAddition(
+  input: { email: string; displayName: string; roleLabel?: string },
+  existingMembers: Array<{ email: string }>
+):
+  | {
+      ok: true;
+      record: {
+        id: string;
+        email: string;
+        displayName: string;
+        roleLabel: string;
+        active: boolean;
+        addedBy: string;
+        addedAtIso: string;
+      };
+    }
+  | { ok: false; error: string } {
+  if (existingMembers.length >= MAX_SUB_ADMINS) {
+    return {
+      ok: false,
+      error: `Sub-Admin limit reached (${MAX_SUB_ADMINS}/${MAX_SUB_ADMINS}). Remove an existing Sub-Admin before adding another.`,
+    };
+  }
+
+  const normalizedEmail = normalizeEmail(input.email);
+  if (!isValidEmailFormat(normalizedEmail)) {
+    return {
+      ok: false,
+      error: 'Enter a valid Google account email address (e.g., team.member@gmail.com).',
+    };
+  }
+
+  if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+    return {
+      ok: false,
+      error: `${PRIMARY_ADMIN_EMAIL} is already the Primary Owner Admin.`,
+    };
+  }
+
+  if (existingMembers.some((m) => normalizeEmail(m.email) === normalizedEmail)) {
+    return {
+      ok: false,
+      error: `${normalizedEmail} is already in your Sub-Admin team.`,
+    };
+  }
+
+  const displayName = input.displayName.trim().slice(0, 100);
+  if (displayName.length < 2) {
+    return {
+      ok: false,
+      error: 'Enter the Sub-Admin name (at least 2 characters).',
+    };
+  }
+
+  const roleLabel = (input.roleLabel?.trim() || 'Store Sub-Admin').slice(0, 60);
+  const id = `sub_${sha256Hex(normalizedEmail).slice(0, 16)}`;
+
+  return {
+    ok: true,
+    record: {
+      id,
+      email: normalizedEmail,
+      displayName,
+      roleLabel,
+      active: true,
+      addedBy: PRIMARY_ADMIN_EMAIL,
+      addedAtIso: new Date().toISOString(),
+    },
+  };
 }
 
 /**
@@ -406,7 +502,8 @@ export type RbacAction =
   | 'product:manage'
   | 'admin:policy'
   | 'admin:approve_seller'
-  | 'admin:crud';
+  | 'admin:crud'
+  | 'admin:manage_sub_admins';
 
 export function can(
   actor: ActorContext | null,
@@ -416,7 +513,17 @@ export function can(
   if (!actor || !actor.emailVerified) return false;
   const roles = new Set(actor.roles);
 
-  if (roles.has('ADMIN') && isStrictAdminEmail(actor.email)) return true;
+  const isPrimary = roles.has('ADMIN') && isStrictAdminEmail(actor.email);
+  if (isPrimary) return true;
+
+  const isVerifiedGoogleSubAdmin =
+    actor.authProvider === 'google' &&
+    isActiveSubAdminEmail(actor.email, actor.activeSubAdminEmails);
+
+  if (isVerifiedGoogleSubAdmin) {
+    if (action === 'admin:manage_sub_admins') return false;
+    return true;
+  }
 
   switch (action) {
     case 'order:read':
@@ -450,6 +557,7 @@ export function can(
     case 'admin:policy':
     case 'admin:approve_seller':
     case 'admin:crud':
+    case 'admin:manage_sub_admins':
       return false;
   }
 }

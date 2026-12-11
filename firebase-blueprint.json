@@ -323,6 +323,35 @@
         "freeShippingThresholdInr",
         "updatedAt"
       ]
+    },
+    "SubAdminRegistry": {
+      "title": "SubAdminRegistry",
+      "description": "Bounded registry of up to 10 Google-authenticated Sub-Admins managed exclusively by the Primary Owner Admin (bapureradhika6@gmail.com).",
+      "type": "object",
+      "properties": {
+        "activeEmails": {
+          "type": "array",
+          "description": "Bounded list of active normalized lowercase Google Sub-Admin email addresses (max 10)."
+        },
+        "members": {
+          "type": "array",
+          "description": "Bounded list of up to 10 Sub-Admin member records ({ id, email, displayName, roleLabel, active, addedBy, addedAtIso })."
+        },
+        "maxSubAdmins": {
+          "type": "number",
+          "description": "Hard cap constant (10)."
+        },
+        "updatedBy": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["activeEmails", "members", "maxSubAdmins", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -345,6 +374,10 @@
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StorePolicy" },
       "description": "Platform RTO and shipping configuration readable by storefront and writable strictly by Admins."
+    },
+    "/adminTeam/{docId}": {
+      "schema": { "$ref": "#/entities/SubAdminRegistry" },
+      "description": "Private Sub-Admin roster (/adminTeam/registry, max 10 Google accounts). Writable strictly by Primary Admin; readable only by Primary Admin or active Google Sub-Admins."
     }
   }
 }

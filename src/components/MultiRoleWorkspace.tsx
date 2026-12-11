@@ -30,6 +30,9 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
     user,
     isAuthenticated,
     isAdmin,
+    isPrimaryAdmin,
+    isSubAdmin,
+    subAdminNotice,
     authMethod,
     otpVerified,
     profile,
@@ -38,6 +41,7 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
     activeWorkspaceRole,
     setActiveWorkspaceRole,
     openAuthModal,
+    signInWithGoogle,
     signOutUser,
     orders,
     sellerProducts,
@@ -126,11 +130,30 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
             </h1>
             <p className="text-sm text-[#786259] dark:text-[#C9B7AE] mt-1">
               {isAuthenticated
-                ? `${profile?.email || user?.email || ''} · Roles: ${roles.join(' · ')}${
-                    otpVerified ? ' · OTP Verified' : ''
-                  }${authMethod ? ` (${authMethod.toUpperCase()})` : ''}`
+                ? `${profile?.email || user?.email || ''} · ${
+                    isPrimaryAdmin
+                      ? 'Primary Owner Admin'
+                      : isSubAdmin
+                      ? 'Sub-Admin (Google Verified)'
+                      : `Roles: ${roles.join(' · ')}`
+                  }${otpVerified ? ' · OTP Verified' : ''}${
+                    authMethod ? ` (${authMethod.toUpperCase()})` : ''
+                  }`
                 : 'Sign in with Google, Password, GitHub, or 6-Digit OTP to track orders, sell crafts, or manage the store.'}
             </p>
+            {subAdminNotice && (
+              <div className="mt-3 flex flex-wrap items-center gap-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                <span>{subAdminNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => void signInWithGoogle()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
+                >
+                  <GoogleLogoMark className="w-3.5 h-3.5 bg-white rounded-full p-0.5" />
+                  Sign In with Google
+                </button>
+              </div>
+            )}
             {authError && <p className="text-xs text-rose-700 dark:text-rose-400 mt-2">{authError}</p>}
           </div>
 
@@ -159,14 +182,21 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
           </div>
         </div>
 
-        {/* Multi-Role Workspace Tabs (Admin Dashboard strictly visible only for bapureradhika6@gmail.com) */}
+        {/* Multi-Role Workspace Tabs (Admin Dashboard visible for Primary Owner Admin & verified Google Sub-Admins) */}
         <div className="flex flex-wrap items-center gap-2 border-b border-[#E8DDD3] dark:border-[#3A2E29] pb-3">
           {(
             [
               { id: 'CUSTOMER' as const, label: 'My Orders', icon: User, unlocked: true },
               { id: 'SELLER' as const, label: 'Seller Studio', icon: Store, unlocked: isApprovedSeller || isAdmin },
               ...(isAdmin
-                ? [{ id: 'ADMIN' as const, label: 'Admin Dashboard', icon: Shield, unlocked: true }]
+                ? [
+                    {
+                      id: 'ADMIN' as const,
+                      label: isSubAdmin ? 'Admin Dashboard (Sub-Admin)' : 'Admin Dashboard',
+                      icon: Shield,
+                      unlocked: true,
+                    },
+                  ]
                 : []),
             ]
           ).map((tab) => {

@@ -15,6 +15,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isGoogleSignIn() {
+      return isVerified()
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email is string;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -27,9 +33,20 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Sole Store Admin: strictly locked to verified bapureradhika6@gmail.com
-    function isAdmin() {
+    // Primary Owner Admin: strictly locked to verified bapureradhika6@gmail.com
+    function isPrimaryAdmin() {
       return isVerified() && request.auth.token.email == 'bapureradhika6@gmail.com';
+    }
+
+    // Up to 10 Google-authenticated Sub-Admins registered by Primary Owner Admin in /adminTeam/registry
+    function isSubAdmin() {
+      return isGoogleSignIn()
+        && exists(/databases/$(database)/documents/adminTeam/registry)
+        && request.auth.token.email in get(/databases/$(database)/documents/adminTeam/registry).data.activeEmails;
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin() || isSubAdmin();
     }
 
     function isApprovedSeller() {
@@ -150,6 +167,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSubAdminRegistry(data, docId) {
+      return docId == 'registry'
+        && data.keys().hasAll(['activeEmails', 'members', 'maxSubAdmins', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['activeEmails', 'members', 'maxSubAdmins', 'updatedBy', 'updatedAt'])
+        && data.maxSubAdmins is number && data.maxSubAdmins == 10
+        && data.updatedBy is string && data.updatedBy == 'bapureradhika6@gmail.com'
+        && data.activeEmails is list
+        && data.activeEmails.size() <= 10
+        && (data.activeEmails.size() == 0 || (data.activeEmails[0] is string && data.activeEmails[0].size() >= 3 && data.activeEmails[0].size() <= 180))
+        && data.members is list
+        && data.members.size() <= 10
+        && (data.members.size() == 0 || (
+          data.members[0] is map
+          && data.members[0].keys().hasAll(['id', 'email', 'displayName', 'roleLabel', 'active', 'addedBy', 'addedAtIso'])
+          && data.members[0].keys().hasOnly(['id', 'email', 'displayName', 'roleLabel', 'active', 'addedBy', 'addedAtIso'])
+          && data.members[0].id is string && data.members[0].id.size() >= 1 && data.members[0].id.size() <= 64
+          && data.members[0].email is string && data.members[0].email.size() >= 3 && data.members[0].email.size() <= 180
+          && data.members[0].displayName is string && data.members[0].displayName.size() >= 1 && data.members[0].displayName.size() <= 100
+          && data.members[0].roleLabel is string && data.members[0].roleLabel.size() >= 1 && data.members[0].roleLabel.size() <= 60
+          && data.members[0].active is bool
+          && data.members[0].addedBy is string && data.members[0].addedBy == 'bapureradhika6@gmail.com'
+          && data.members[0].addedAtIso is string && data.members[0].addedAtIso.size() >= 8 && data.members[0].addedAtIso.size() <= 40
+        ))
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /adminTeam/{docId} (Up to 10 Google Sub-Admins, PII Isolated) ---
+    match /adminTeam/{docId} {
+      allow get: if isValidId(docId)
+        && docId == 'registry'
+        && (
+          isPrimaryAdmin() ||
+          (isGoogleSignIn() && resource != null && request.auth.token.email in resource.data.activeEmails)
+        );
+      allow list: if false;
+      allow create, update: if isPrimaryAdmin()
+        && isValidId(docId)
+        && isValidSubAdminRegistry(incoming(), docId)
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // --- Collection: /users/{userId} (PII Isolated) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
@@ -175,7 +234,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isAdmin()
+            isPrimaryAdmin()
+            && (userId == request.auth.uid || !('ADMIN' in incoming().roles))
+          ) ||
+          (
+            isSubAdmin()
+            && existing().email != 'bapureradhika6@gmail.com'
             && (userId == request.auth.uid || !('ADMIN' in incoming().roles))
           ) ||
           (
@@ -184,7 +248,10 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+      allow delete: if isAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && existing().email != 'bapureradhika6@gmail.com';
     }
 
     // --- Collection: /products/{productId} ---

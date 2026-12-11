@@ -345,15 +345,16 @@ function MaisonDePetalsAppShell() {
             </span>
           </a>
 
-          {/* Zone 2: 5 Concise Single-Line Shopper Nav Links */}
+          {/* Zone 2: Concise Single-Line Shopper Nav Links */}
           <nav
             aria-label="Primary Navigation"
-            className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium text-[#786259] dark:text-[#C9B7AE]"
+            className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium text-[#786259] dark:text-[#C9B7AE]"
           >
             {(
               [
                 { id: 'boutique', label: 'Shop' },
                 { id: 'studio', label: 'Gift Box 3D' },
+                { id: 'maps', label: 'Artisan Map' },
                 { id: 'offer', label: 'Offers' },
                 { id: 'blog', label: 'Journal' },
                 { id: 'corporate', label: 'Bulk Gifts' },
@@ -543,7 +544,22 @@ function MaisonDePetalsAppShell() {
 
         {route === 'corporate' && <CorporateGiftingPage />}
 
-        {route === 'maps' && <ArtisanMapView />}
+        {route === 'maps' && (
+          <ArtisanMapView
+            products={allProducts}
+            pincode={pincode}
+            pinInfo={pinInfo}
+            onPincodeChecked={(pin, info) => {
+              setPincode(pin);
+              setPinInfo(info);
+            }}
+            onInspectProduct={(product) => {
+              setRoute('boutique');
+              setSelectedProduct(product);
+            }}
+            onQuickAdd={handleQuickAdd}
+          />
+        )}
 
         {route === 'workspace' && (
           <MultiRoleWorkspace

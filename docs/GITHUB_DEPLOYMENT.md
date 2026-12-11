@@ -82,17 +82,45 @@ If you skip these two secrets initially, GitHub Actions will still run all CI ch
 | `GCP_PROJECT_ID` | Your Google Cloud / Firebase Project ID (e.g. `gen-lang-client-0895712768`). |
 | `GCP_SA_KEY` | Full JSON contents of a Google Cloud Service Account key with the roles below. |
 
-**Minimum IAM roles for `GCP_SA_KEY`:**
-- `Cloud Run Admin` (`roles/run.admin`)
-- `Artifact Registry Writer` (`roles/artifactregistry.writer`)
-- `Service Account User` (`roles/iam.serviceAccountUser`)
-- `Firebase Rules Admin` (`roles/firebaserules.admin`)
+**1. Enable required GCP APIs (run once in Cloud Shell as Project Owner):**
+
+```bash
+export GCP_PROJECT_ID="<your-gcp-project-id>"
+gcloud services enable \
+  artifactregistry.googleapis.com \
+  run.googleapis.com \
+  firestore.googleapis.com \
+  firebaserules.googleapis.com \
+  firebase.googleapis.com \
+  --project="$GCP_PROJECT_ID"
+```
+
+**2. Grant minimum IAM roles to your deploy service account (`github-deploy`):**
+
+```bash
+export SA_EMAIL="github-deploy@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+for ROLE in \
+  roles/run.admin \
+  roles/artifactregistry.admin \
+  roles/iam.serviceAccountUser \
+  roles/firebaserules.admin \
+  roles/serviceusage.serviceUsageConsumer; do
+  gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="$ROLE"
+done
+```
+
+> **Least-privilege alternative for Artifact Registry:** If you prefer `roles/artifactregistry.writer` instead of `roles/artifactregistry.admin`, create the repository once beforehand with `gcloud artifacts repositories create maison-de-petals --project="$GCP_PROJECT_ID" --location=asia-south1 --repository-format=docker`.
 
 ### Optional Non-Secret Environment Variables
 
-Under **Settings → Environments → `production` → Environment variables**, you may optionally override:
+Under **Settings → Environments → `production` → Environment variables**, you may optionally set:
+- `ENABLE_CLOUD_RUN` — Set to `true` only if your GCP project has billing enabled and you want automated Cloud Run deploys (default: `false`, so **GitHub Pages + Firestore Security Rules** deploy completely free with no billing account required)
 - `GCP_REGION` — Cloud Run & Artifact Registry region (default: `asia-south1`)
 - `GCP_SERVICE_NAME` — Cloud Run service name (default: `maison-de-petals`)
+- `FIRESTORE_DATABASE_ID` — Named Firestore database ID override (defaults to `firebase.json` → `ai-studio-maisondepetals-a631dfc3-71ea-42e9-ba31-0f53241bd43a`)
+- `FIREBASE_PROJECT_ID` *(Secret)* — Optional if your Firebase project differs from `GCP_PROJECT_ID`
 
 ---
 

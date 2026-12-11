@@ -175,9 +175,21 @@ export interface FulfillmentEvaluation {
 export interface ActorContext {
   userId: string;
   email?: string;
+  authProvider?: 'google' | 'github' | 'credentials' | 'otp';
+  activeSubAdminEmails?: string[];
   roles: Role[];
   sellerApproved: boolean;
   emailVerified: boolean;
+}
+
+export interface SubAdminRecord {
+  id: string;
+  email: string;
+  displayName: string;
+  roleLabel: string;
+  active: boolean;
+  addedBy: string;
+  addedAtIso: string;
 }
 
 export interface UserProfileRecord {

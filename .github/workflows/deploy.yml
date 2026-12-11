@@ -50,12 +50,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check Cloud Run deployment secrets
+      - name: Check Cloud Run deployment toggle and secrets
         id: check_secrets
         env:
+          ENABLE_CLOUD_RUN: ${{ vars.ENABLE_CLOUD_RUN || 'false' }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
+          if [ "$ENABLE_CLOUD_RUN" != "true" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Cloud Run Deployment Skipped (No-Billing Mode)"
+              echo "Running in zero-billing mode (**GitHub Pages + Firestore Security Rules**)."
+              echo "To enable Cloud Run later, link a GCP billing account and set \`ENABLE_CLOUD_RUN=true\` under **Settings -> Environments -> production -> Environment variables**."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_SA_KEY" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
             {
@@ -82,15 +92,35 @@ jobs:
           GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
+          set -euo pipefail
+          # Attempt to enable required APIs automatically if the service account has Service Usage Admin;
+          # otherwise continue and surface a clear diagnostic if an API is still disabled.
+          gcloud services enable artifactregistry.googleapis.com run.googleapis.com \
+            --project="$GCP_PROJECT_ID" --quiet 2>/dev/null || true
+
           gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
-          if ! gcloud artifacts repositories describe maison-de-petals \
+
+          DESCRIBE_OUT=""
+          if DESCRIBE_OUT=$(gcloud artifacts repositories describe maison-de-petals \
             --project="$GCP_PROJECT_ID" \
-            --location="$GCP_REGION" >/dev/null 2>&1; then
+            --location="$GCP_REGION" 2>&1); then
+            echo "Artifact Registry repository 'maison-de-petals' already exists in ${GCP_REGION}."
+          elif echo "$DESCRIBE_OUT" | grep -qiE 'SERVICE_DISABLED|has not been used in project|is disabled'; then
+            echo "::error::Artifact Registry API is disabled on GCP project '${GCP_PROJECT_ID}'."
+            echo "Run once in Google Cloud Shell (or your terminal with Project Owner):"
+            echo "  gcloud services enable artifactregistry.googleapis.com run.googleapis.com --project=\"${GCP_PROJECT_ID}\""
+            exit 1
+          elif echo "$DESCRIBE_OUT" | grep -qiE 'NOT_FOUND|does not exist'; then
+            echo "Creating Artifact Registry repository 'maison-de-petals' in ${GCP_REGION}..."
             gcloud artifacts repositories create maison-de-petals \
               --project="$GCP_PROJECT_ID" \
               --location="$GCP_REGION" \
               --repository-format=docker \
               --description="Maison de Petals container images"
+          else
+            echo "::error::Unable to access Artifact Registry repository 'maison-de-petals': ${DESCRIBE_OUT}"
+            echo "Ensure your deploy service account has roles/artifactregistry.admin (or create the repository once and grant roles/artifactregistry.writer)."
+            exit 1
           fi
 
       - name: Build and push production container image
@@ -119,6 +149,7 @@ jobs:
           APP_URL: ${{ secrets.APP_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
           RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
           RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
@@ -132,6 +163,7 @@ jobs:
               "APP_URL",
               "GEMINI_API_KEY",
               "GOOGLE_MAPS_API_KEY",
+              "VITE_GOOGLE_MAPS_API_KEY",
               "RAZORPAY_KEY_ID",
               "RAZORPAY_KEY_SECRET",
               "SESSION_SECRET",
@@ -172,14 +204,14 @@ jobs:
       - name: Check Firebase deployment credentials
         id: check_firebase
         env:
-          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID || secrets.GCP_PROJECT_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
-          if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_SA_KEY" ]; then
+          if [ -z "$FIREBASE_PROJECT_ID" ] || [ -z "$GCP_SA_KEY" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
             {
               echo "### Firestore Rules Deployment Skipped"
-              echo "Add \`GCP_PROJECT_ID\` and \`GCP_SA_KEY\` to the \`production\` GitHub Environment to auto-deploy \`firestore.rules\`."
+              echo "Add \`GCP_PROJECT_ID\` (or \`FIREBASE_PROJECT_ID\`) and \`GCP_SA_KEY\` to the \`production\` GitHub Environment to auto-deploy \`firestore.rules\`."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -200,18 +232,29 @@ jobs:
       - name: Deploy Firestore rules
         if: steps.check_firebase.outputs.configured == 'true'
         env:
-          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID || secrets.GCP_PROJECT_ID }}
+          FIRESTORE_DATABASE_ID: ${{ vars.FIRESTORE_DATABASE_ID }}
         run: |
-          cat > /tmp/firebase.json << 'EOF'
-          {
-            "firestore": {
-              "rules": "firestore.rules"
-            }
-          }
-          EOF
+          set -euo pipefail
+          test -f firestore.rules
+          # Use repo-root firebase.json (firebase-tools resolves "rules" relative to the config file directory).
+          # If FIRESTORE_DATABASE_ID env var is provided, write a temporary config in the repo root; otherwise use firebase.json.
+          CONFIG_PATH="firebase.json"
+          if [ -n "${FIRESTORE_DATABASE_ID:-}" ]; then
+            CONFIG_PATH="firebase.ci.json"
+            node -e '
+              const fs = require("fs");
+              fs.writeFileSync("firebase.ci.json", JSON.stringify({
+                firestore: {
+                  database: process.env.FIRESTORE_DATABASE_ID.trim(),
+                  rules: "firestore.rules"
+                }
+              }, null, 2));
+            '
+            trap 'rm -f firebase.ci.json' EXIT
+          fi
           npx --yes firebase-tools deploy \
-            --config /tmp/firebase.json \
+            --config "$CONFIG_PATH" \
             --only firestore:rules \
-            --project "$GCP_PROJECT_ID" \
+            --project "$FIREBASE_PROJECT_ID" \
             --non-interactive
-          rm -f /tmp/firebase.json
