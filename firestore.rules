@@ -1,0 +1,313 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email in ['bapureradhika6@gmail.com', 'roshanrdrheal@gmail.com'];
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'ADMIN' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles
+      );
+    }
+
+    function isApprovedSeller() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sellerApproved == true &&
+        'SELLER' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'roles', 'sellerApproved', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'roles', 'sellerApproved', 'sellerStudioName', 'pickupPincode', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.roles is list && data.roles.size() >= 1 && data.roles.size() <= 3
+        && data.roles.hasOnly(['CUSTOMER', 'SELLER', 'ADMIN'])
+        && data.sellerApproved is bool
+        && (!('sellerStudioName' in data) || (data.sellerStudioName is string && data.sellerStudioName.size() <= 100))
+        && (!('pickupPincode' in data) || (data.pickupPincode is string && data.pickupPincode.size() == 6 && data.pickupPincode.matches('^[1-9][0-9]{5}$')))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'id', 'sellerId', 'sellerName', 'title', 'category', 'priceInr',
+          'fulfillmentType', 'craftingLeadDays', 'giftBoxEligible', 'giftBoxSizeSlot',
+          'isCustomizable', 'stockQty', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sellerId', 'sellerName', 'title', 'category', 'priceInr',
+          'fulfillmentType', 'craftingLeadDays', 'giftBoxEligible', 'giftBoxSizeSlot',
+          'isCustomizable', 'stockQty', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == productId && isValidId(data.id)
+        && data.sellerId is string && isValidId(data.sellerId)
+        && data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 100
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.category is string && data.category in ['Bouquets', 'Crochet', 'Ceramics & Candles', 'Hampers', 'Keepsakes']
+        && data.priceInr is number && data.priceInr >= 49 && data.priceInr <= 500000
+        && data.fulfillmentType is string && data.fulfillmentType in ['READY_TO_SHIP', 'MADE_TO_ORDER']
+        && data.craftingLeadDays is number && data.craftingLeadDays >= 1 && data.craftingLeadDays <= 30
+        && data.giftBoxEligible is bool
+        && data.giftBoxSizeSlot is string && data.giftBoxSizeSlot in ['TINY', 'SMALL', 'MEDIUM', 'LARGE']
+        && data.isCustomizable is bool
+        && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 10000
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderNumber', 'customerId', 'customerName', 'destPincode', 'shippingMode',
+          'hasCustomizableItems', 'codEligible', 'paymentMethod', 'totalInr',
+          'upfrontPaidInr', 'codBalanceInr', 'itemCount', 'itemSummary',
+          'sellerIds', 'estimatedDeliveryText', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderNumber', 'customerId', 'customerName', 'destPincode', 'shippingMode',
+          'hasCustomizableItems', 'codEligible', 'paymentMethod', 'totalInr',
+          'upfrontPaidInr', 'codBalanceInr', 'itemCount', 'itemSummary',
+          'sellerIds', 'estimatedDeliveryText', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 40
+        && data.customerId is string && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.destPincode is string && data.destPincode.size() == 6 && data.destPincode.matches('^[1-9][0-9]{5}$')
+        && data.shippingMode is string && data.shippingMode in ['CONSOLIDATED', 'SPLIT']
+        && data.hasCustomizableItems is bool
+        && data.codEligible is bool
+        && data.paymentMethod is string && data.paymentMethod in ['PREPAID_RAZORPAY', 'HYBRID_30_70', 'COD']
+        && (!data.hasCustomizableItems || (data.codEligible == false && data.paymentMethod != 'COD'))
+        && (data.paymentMethod != 'COD' || data.codEligible == true)
+        && data.totalInr is number && data.totalInr > 0 && data.totalInr <= 5000000
+        && data.upfrontPaidInr is number && data.upfrontPaidInr >= 0 && data.upfrontPaidInr <= data.totalInr
+        && data.codBalanceInr is number && data.codBalanceInr >= 0 && data.codBalanceInr <= data.totalInr
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100
+        && data.itemSummary is string && data.itemSummary.size() >= 1 && data.itemSummary.size() <= 500
+        && data.sellerIds is list && data.sellerIds.size() >= 1 && data.sellerIds.size() <= 10 && data.sellerIds[0] is string
+        && data.estimatedDeliveryText is string && data.estimatedDeliveryText.size() >= 2 && data.estimatedDeliveryText.size() <= 140
+        && data.status is string && data.status in ['CONFIRMED', 'CRAFTING', 'SHIPPED', 'DELIVERED', 'CANCELLED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCorporateQuote(data) {
+      return data.keys().hasAll([
+          'requesterId', 'companyName', 'contactName', 'occasion', 'quantity',
+          'budgetPerBoxInr', 'deliveryPincode', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requesterId', 'companyName', 'contactName', 'occasion', 'quantity',
+          'budgetPerBoxInr', 'deliveryPincode', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.requesterId is string && isValidId(data.requesterId)
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120
+        && data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 100
+        && data.occasion is string && data.occasion.size() >= 2 && data.occasion.size() <= 80
+        && data.quantity is number && data.quantity >= 10 && data.quantity <= 50000
+        && data.budgetPerBoxInr is number && data.budgetPerBoxInr >= 199 && data.budgetPerBoxInr <= 50000
+        && data.deliveryPincode is string && data.deliveryPincode.size() == 6 && data.deliveryPincode.matches('^[1-9][0-9]{5}$')
+        && data.notes is string && data.notes.size() <= 600
+        && data.status is string && data.status in ['NEW', 'REVIEWING', 'QUOTED', 'CLOSED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStorePolicy(data) {
+      return data.keys().hasAll(['allowHybridDeposit', 'hybridMinOrderInr', 'hybridDepositPercent', 'freeShippingThresholdInr', 'updatedAt'])
+        && data.keys().hasOnly(['allowHybridDeposit', 'hybridMinOrderInr', 'hybridDepositPercent', 'freeShippingThresholdInr', 'updatedAt'])
+        && data.allowHybridDeposit is bool
+        && data.hybridMinOrderInr is number && data.hybridMinOrderInr >= 500 && data.hybridMinOrderInr <= 50000
+        && data.hybridDepositPercent is number && data.hybridDepositPercent >= 10 && data.hybridDepositPercent <= 90
+        && data.freeShippingThresholdInr is number && data.freeShippingThresholdInr >= 0 && data.freeShippingThresholdInr <= 25000
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedAdmin() ||
+          (incoming().roles.hasOnly(['CUSTOMER']) && incoming().sellerApproved == false)
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sellerStudioName', 'pickupPincode', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /products/{productId} ---
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.active == true || (isSignedIn() && resource.data.sellerId == request.auth.uid) || isBootstrappedAdmin();
+
+      allow create: if isVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().sellerId == request.auth.uid && isApprovedSeller())
+        );
+
+      allow update: if isVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().id == existing().id
+        && incoming().sellerId == existing().sellerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().sellerId == request.auth.uid
+            && isApprovedSeller()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'priceInr', 'fulfillmentType', 'craftingLeadDays',
+              'giftBoxEligible', 'giftBoxSizeSlot', 'isCustomizable',
+              'stockQty', 'active', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // --- Collection: /orders/{orderId} ---
+    match /orders/{orderId} {
+      allow get: if isSignedIn()
+        && isValidId(orderId)
+        && (
+          existing().customerId == request.auth.uid
+          || request.auth.uid in existing().sellerIds
+          || isAdmin()
+        );
+
+      allow list: if isSignedIn()
+        && (
+          resource.data.customerId == request.auth.uid
+          || request.auth.uid in resource.data.sellerIds
+          || isBootstrappedAdmin()
+        );
+
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().customerId == request.auth.uid
+        && incoming().status == 'CONFIRMED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            !(existing().status in ['DELIVERED', 'CANCELLED'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && (
+              (isApprovedSeller() && existing().customerId != request.auth.uid && request.auth.uid in existing().sellerIds && incoming().status in ['CRAFTING', 'SHIPPED', 'DELIVERED']) ||
+              (existing().customerId == request.auth.uid && existing().status == 'CONFIRMED' && incoming().status == 'CANCELLED')
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /corporateQuotes/{quoteId} ---
+    match /corporateQuotes/{quoteId} {
+      allow get: if isSignedIn() && isValidId(quoteId) && (existing().requesterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.requesterId == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerified()
+        && isValidId(quoteId)
+        && isValidCorporateQuote(incoming())
+        && incoming().requesterId == request.auth.uid
+        && incoming().status == 'NEW'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(quoteId)
+        && isValidCorporateQuote(incoming())
+        && incoming().requesterId == existing().requesterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /storeConfig/{configId} ---
+    match /storeConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidId(configId)
+        && isValidStorePolicy(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "MAISON DE PETALS",
+  "description": "Handcrafted Indian gifts from 4 artisan studios — 20 curated bouquets, crochet charms, stoneware mugs, candles, photo frames, interactive 3D gift box studio, PIN-code delivery dates, and UPI/Razorpay checkout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

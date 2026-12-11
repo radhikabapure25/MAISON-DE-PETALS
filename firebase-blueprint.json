@@ -1,0 +1,350 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account with multi-role RBAC assignments (CUSTOMER, SELLER, ADMIN) and optional seller studio profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180
+        },
+        "roles": {
+          "type": "array",
+          "description": "Bounded list of granted roles (max 3: CUSTOMER, SELLER, ADMIN)."
+        },
+        "sellerApproved": {
+          "type": "boolean"
+        },
+        "sellerStudioName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "pickupPincode": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{5}$",
+          "maxLength": 6
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "roles", "sellerApproved", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Handcrafted catalog SKU with fulfillment classification, crafting lead days, gift-box slot size, and customization rules.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Bouquets", "Crochet", "Ceramics & Candles", "Hampers", "Keepsakes"]
+        },
+        "priceInr": {
+          "type": "number"
+        },
+        "fulfillmentType": {
+          "type": "string",
+          "enum": ["READY_TO_SHIP", "MADE_TO_ORDER"]
+        },
+        "craftingLeadDays": {
+          "type": "number"
+        },
+        "giftBoxEligible": {
+          "type": "boolean"
+        },
+        "giftBoxSizeSlot": {
+          "type": "string",
+          "enum": ["TINY", "SMALL", "MEDIUM", "LARGE"]
+        },
+        "isCustomizable": {
+          "type": "boolean"
+        },
+        "stockQty": {
+          "type": "number"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "sellerId",
+        "sellerName",
+        "title",
+        "category",
+        "priceInr",
+        "fulfillmentType",
+        "craftingLeadDays",
+        "giftBoxEligible",
+        "giftBoxSizeSlot",
+        "isCustomizable",
+        "stockQty",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order capturing mixed-cart fulfillment mode, pin-code ETA, server-verified RTO/COD eligibility, and seller fulfillment ownership.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "customerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "destPincode": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{5}$",
+          "maxLength": 6
+        },
+        "shippingMode": {
+          "type": "string",
+          "enum": ["CONSOLIDATED", "SPLIT"]
+        },
+        "hasCustomizableItems": {
+          "type": "boolean"
+        },
+        "codEligible": {
+          "type": "boolean"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["PREPAID_RAZORPAY", "HYBRID_30_70", "COD"]
+        },
+        "totalInr": {
+          "type": "number"
+        },
+        "upfrontPaidInr": {
+          "type": "number"
+        },
+        "codBalanceInr": {
+          "type": "number"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "itemSummary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sellerIds": {
+          "type": "array",
+          "description": "Bounded list of seller UIDs fulfilling items in this order (max 10)."
+        },
+        "estimatedDeliveryText": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "status": {
+          "type": "string",
+          "enum": ["CONFIRMED", "CRAFTING", "SHIPPED", "DELIVERED", "CANCELLED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderNumber",
+        "customerId",
+        "customerName",
+        "destPincode",
+        "shippingMode",
+        "hasCustomizableItems",
+        "codEligible",
+        "paymentMethod",
+        "totalInr",
+        "upfrontPaidInr",
+        "codBalanceInr",
+        "itemCount",
+        "itemSummary",
+        "sellerIds",
+        "estimatedDeliveryText",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CorporateQuote": {
+      "title": "CorporateQuote",
+      "description": "Bulk wedding or corporate gifting inquiry submitted from /corporate-gifting.",
+      "type": "object",
+      "properties": {
+        "requesterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "contactName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "occasion": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "budgetPerBoxInr": {
+          "type": "number"
+        },
+        "deliveryPincode": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{5}$",
+          "maxLength": 6
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["NEW", "REVIEWING", "QUOTED", "CLOSED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requesterId",
+        "companyName",
+        "contactName",
+        "occasion",
+        "quantity",
+        "budgetPerBoxInr",
+        "deliveryPincode",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StorePolicy": {
+      "title": "StorePolicy",
+      "description": "Global Handicraft RTO and custom-order payment policy managed by Admins.",
+      "type": "object",
+      "properties": {
+        "allowHybridDeposit": {
+          "type": "boolean"
+        },
+        "hybridMinOrderInr": {
+          "type": "number"
+        },
+        "hybridDepositPercent": {
+          "type": "number"
+        },
+        "freeShippingThresholdInr": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "allowHybridDeposit",
+        "hybridMinOrderInr",
+        "hybridDepositPercent",
+        "freeShippingThresholdInr",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile & multi-role assignments (CUSTOMER, SELLER, ADMIN). Readable only by owner or Admin."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Handcrafted catalog SKUs managed by approved sellers (own sellerId) or Admins. Publicly readable."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders with strict RTO/COD enforcement and seller fulfillment routing."
+    },
+    "/corporateQuotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/CorporateQuote" },
+      "description": "Bulk and corporate gifting quote requests."
+    },
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StorePolicy" },
+      "description": "Platform RTO and shipping configuration readable by storefront and writable strictly by Admins."
+    }
+  }
+}

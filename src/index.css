@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Playfair Display", "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* MAISON DE PETALS — Soft Cream, Warm Cocoa & Pastel Harmony */
+  --color-canvas: #FAF5F0;
+  --color-surface: #F4ECE4;
+  --color-surface-card: #FFFDFB;
+  --color-surface-blush: #F7E4E8;
+  --color-surface-blue: #E6F2F8;
+  --color-surface-sage: #E8F1E9;
+  --color-surface-lavender: #EFEAF6;
+  --color-border-soft: #E8DDD3;
+  --color-ink: #4A3731;
+  --color-ink-muted: #786259;
+  --color-cocoa: #8B6D62;
+  --color-cocoa-dark: #73584E;
+  --color-cocoa-soft: #EFE5DC;
+  --color-blush: #C98C99;
+  --color-baby-blue: #6F9DB8;
+  --color-sage: #6F8E75;
+}
+
+:root {
+  color-scheme: light;
+  --mdp-canvas: #FAF5F0;
+  --mdp-ink: #4A3731;
+}
+
+.dark {
+  color-scheme: dark;
+  --mdp-canvas: #161110;
+  --mdp-ink: #F9F2EC;
+}
+
+@layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--mdp-canvas);
+    color: var(--mdp-ink);
+    -webkit-font-smoothing: antialiased;
+    scroll-behavior: smooth;
+    transition: background-color 240ms ease, color 240ms ease;
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Subtle alive floating motion for artistic illustrations and hand-drawn ink accents */
+@keyframes gentleFloat {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -7px, 0) rotate(0.6deg);
+  }
+}
+
+@keyframes gentleSway {
+  0%, 100% {
+    transform: rotate(-1.5deg);
+  }
+  50% {
+    transform: rotate(1.8deg);
+  }
+}
+
+.animate-float-slow {
+  animation: gentleFloat 5.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-sway-slow {
+  animation: gentleSway 6.4s ease-in-out infinite;
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-slow,
+  .animate-sway-slow {
+    animation: none !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
