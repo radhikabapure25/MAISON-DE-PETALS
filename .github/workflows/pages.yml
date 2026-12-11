@@ -64,7 +64,7 @@ jobs:
           echo "Packaged studio images: $(ls -1 dist/src/assets/images | wc -l)"
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./dist
 
