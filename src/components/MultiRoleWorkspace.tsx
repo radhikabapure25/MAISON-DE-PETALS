@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatInr, isValidIndianPincode } from '../domain/commerce';
+import { AdminDashboard } from './AdminDashboard';
 import { GoogleLogoMark } from './HandDrawnArt';
 import type {
   FulfillmentType,
@@ -28,6 +29,7 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
   const {
     user,
     isAuthenticated,
+    isAdmin,
     authMethod,
     otpVerified,
     profile,
@@ -38,15 +40,9 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
     openAuthModal,
     signOutUser,
     orders,
-    quotes,
     sellerProducts,
-    allUsers,
-    storePolicy,
     updateOrderStatusInFirestore,
-    updateCorporateQuoteStatus,
     createSellerProduct,
-    updateStorePolicy,
-    approveSellerRole,
     requestSellerOnboarding,
   } = useAuth();
 
@@ -83,11 +79,7 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
     }
   }, [profile]);
 
-  // Admin policy form state
-  const [policySavedMsg, setPolicySavedMsg] = useState<string | null>(null);
-
   const roles: Role[] = profile?.roles ?? ['CUSTOMER'];
-  const isAdmin = roles.includes('ADMIN');
   const isApprovedSeller = roles.includes('SELLER') && Boolean(profile?.sellerApproved);
 
   const handleCreateSku = async (e: React.FormEvent) => {
@@ -118,15 +110,6 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
     }
     await requestSellerOnboarding(studioName, pickupPin);
     setOnboardingMsg('Workshop application received. A store admin will review and approve your seller role.');
-  };
-
-  const handleToggleHybridPolicy = async () => {
-    await updateStorePolicy({
-      ...storePolicy,
-      allowHybridDeposit: !storePolicy.allowHybridDeposit,
-    });
-    setPolicySavedMsg('Store payment policy updated.');
-    window.setTimeout(() => setPolicySavedMsg(null), 2500);
   };
 
   return (
@@ -176,13 +159,15 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
           </div>
         </div>
 
-        {/* Multi-Role Workspace Tabs */}
+        {/* Multi-Role Workspace Tabs (Admin Dashboard strictly visible only for bapureradhika6@gmail.com) */}
         <div className="flex flex-wrap items-center gap-2 border-b border-[#E8DDD3] dark:border-[#3A2E29] pb-3">
           {(
             [
               { id: 'CUSTOMER' as const, label: 'My Orders', icon: User, unlocked: true },
               { id: 'SELLER' as const, label: 'Seller Studio', icon: Store, unlocked: isApprovedSeller || isAdmin },
-              { id: 'ADMIN' as const, label: 'Admin Console', icon: Shield, unlocked: isAdmin },
+              ...(isAdmin
+                ? [{ id: 'ADMIN' as const, label: 'Admin Dashboard', icon: Shield, unlocked: true }]
+                : []),
             ]
           ).map((tab) => {
             const Icon = tab.icon;
@@ -565,216 +550,9 @@ export function MultiRoleWorkspace({ catalogCount, onOpenDocs }: MultiRoleWorksp
           </div>
         )}
 
-        {/* TAB 3: ADMIN CONSOLE */}
+        {/* TAB 3: ADMIN DASHBOARD (STRICTLY bapureradhika6@gmail.com ONLY) */}
         {activeWorkspaceRole === 'ADMIN' && (
-          <div className="space-y-6">
-            {!isAdmin ? (
-              <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-8 text-center space-y-2">
-                <Shield className="w-8 h-8 text-[#8B6D62] dark:text-[#D6B8AA] mx-auto" />
-                <p className="font-display text-xl text-[#4A3731] dark:text-[#F9F2EC]">Store Admin Only</p>
-                <p className="text-sm text-[#786259] dark:text-[#C9B7AE] max-w-md mx-auto">
-                  Only approved Maison de Petals admins can change store payment rules, approve new craft sellers, or manage bulk gift requests.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-6">
-                {/* Admin Store Operations Overview Strip */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4">
-                    <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">Active Store Products</p>
-                    <p className="font-mono text-2xl font-semibold tabular-nums text-[#4A3731] dark:text-[#F9F2EC] mt-1">
-                      {catalogCount}
-                    </p>
-                  </div>
-                  <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4">
-                    <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">Tracked Orders</p>
-                    <p className="font-mono text-2xl font-semibold tabular-nums text-[#4A3731] dark:text-[#F9F2EC] mt-1">
-                      {orders.length}
-                    </p>
-                  </div>
-                  <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4">
-                    <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">Bulk Quote Requests</p>
-                    <p className="font-mono text-2xl font-semibold tabular-nums text-[#4A3731] dark:text-[#F9F2EC] mt-1">
-                      {quotes.length}
-                    </p>
-                  </div>
-                  <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 flex flex-col justify-between gap-2">
-                    <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">Technical Handover</p>
-                    <button
-                      type="button"
-                      onClick={onOpenDocs}
-                      className="text-left text-xs font-semibold text-[#8B6D62] dark:text-[#D6B8AA] hover:underline cursor-pointer"
-                    >
-                      Open Docs &amp; Pre-Zip Guide →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  {/* Global Payment Policy */}
-                  <div className="lg:col-span-5 bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-6 space-y-4">
-                    <h2 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                      Custom Order Payment Rules
-                    </h2>
-                    <div className="bg-[#F4ECE4] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg p-4 space-y-2 text-xs">
-                      <p className="font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                        Split Payment for Custom Gifts ({storePolicy.hybridDepositPercent}% UPI now +{' '}
-                        {100 - storePolicy.hybridDepositPercent}% Cash at Door)
-                      </p>
-                      <p className="text-[#786259] dark:text-[#C9B7AE]">
-                        Right now:{' '}
-                        <strong className="text-[#8B6D62] dark:text-[#D6B8AA]">
-                          {storePolicy.allowHybridDeposit
-                            ? `ON for custom boxes over ${formatInr(storePolicy.hybridMinOrderInr)}`
-                            : 'OFF (Full online payment needed for all custom gifts)'}
-                        </strong>
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleHybridPolicy()}
-                        className="mt-2 px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
-                      >
-                        {storePolicy.allowHybridDeposit
-                          ? 'Switch to 100% Pay Online Only'
-                          : 'Allow 30% UPI + 70% Cash at Door'}
-                      </button>
-                      {policySavedMsg && (
-                        <p className="text-emerald-700 dark:text-emerald-400 font-medium pt-1">{policySavedMsg}</p>
-                      )}
-                    </div>
-
-                    {/* Seller Governance */}
-                    <div className="pt-4 border-t border-[#E8DDD3] dark:border-[#3A2E29] space-y-3">
-                      <h3 className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                        Approve Craft Sellers ({allUsers.length})
-                      </h3>
-                      <div className="space-y-2 max-h-60 overflow-y-auto">
-                        {allUsers.map((member) => (
-                          <div
-                            key={member.uid}
-                            className="flex items-center justify-between gap-2 text-xs border border-[#E8DDD3] dark:border-[#3A2E29] bg-[#FAF5F0] dark:bg-[#2B221E] rounded-lg p-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="font-semibold text-[#4A3731] dark:text-[#F9F2EC] truncate">
-                                {member.displayName}
-                              </p>
-                              <p className="text-[#786259] dark:text-[#C9B7AE] truncate">
-                                {member.roles.join(' · ')}
-                                {member.sellerStudioName ? ` — ${member.sellerStudioName}` : ''}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void approveSellerRole(member.uid, !member.sellerApproved)
-                              }
-                              className="px-2.5 py-1 text-[11px] font-medium border border-[#8B6D62] dark:border-[#D6B8AA] text-[#8B6D62] dark:text-[#D6B8AA] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#3A2E29] shrink-0 cursor-pointer"
-                            >
-                              {member.sellerApproved ? 'Remove Seller' : 'Approve Seller'}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Corporate Quotes Pipeline */}
-                  <div className="lg:col-span-7 bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-6 space-y-4">
-                    <h2 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                      Wedding &amp; Office Bulk Requests ({quotes.length})
-                    </h2>
-                    {quotes.length === 0 ? (
-                      <p className="text-sm text-[#786259] dark:text-[#C9B7AE]">
-                        No bulk gift requests yet. Requests sent from the Bulk &amp; Wedding page will show up right here.
-                      </p>
-                    ) : (
-                      <div className="space-y-3">
-                        {quotes.map((q) => (
-                          <div
-                            key={q.id}
-                            className="border border-[#E8DDD3] dark:border-[#3A2E29] bg-[#FAF5F0] dark:bg-[#2B221E] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                          >
-                            <div className="text-xs space-y-1">
-                              <p className="font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                                {q.companyName} · {q.occasion}
-                              </p>
-                              <p className="text-[#786259] dark:text-[#C9B7AE] tabular-nums">
-                                {q.quantity} boxes @ {formatInr(q.budgetPerBoxInr)} · PIN{' '}
-                                {q.deliveryPincode} · Contact: {q.contactName}
-                              </p>
-                              {q.notes && <p className="text-[#786259] dark:text-[#C9B7AE]">{q.notes}</p>}
-                            </div>
-                            <select
-                              aria-label={`Status for ${q.companyName}`}
-                              value={q.status}
-                              onChange={(e) =>
-                                void updateCorporateQuoteStatus(
-                                  q.id,
-                                  e.target.value as typeof q.status
-                                )
-                              }
-                              className="px-2.5 py-1.5 text-xs bg-[#FFFDFB] dark:bg-[#211A17] text-[#4A3731] dark:text-[#F9F2EC] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
-                            >
-                              <option value="NEW">NEW</option>
-                              <option value="REVIEWING">REVIEWING</option>
-                              <option value="QUOTED">QUOTED</option>
-                              <option value="CLOSED">CLOSED</option>
-                            </select>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Admin-Only Payment Gateway Go-Live Guide */}
-                <section className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 sm:p-8 space-y-4">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#8B6D62] dark:text-[#D6B8AA] mb-1">
-                      Admin Setup · Indian Payment Gateway
-                    </p>
-                    <h2 className="font-display text-2xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                      Switching Razorpay From Test Mode to Live Payments
-                    </h2>
-                    <p className="text-sm text-[#786259] dark:text-[#C9B7AE] mt-1">
-                      One verified Razorpay account unlocks Google Pay, PhonePe, Paytm, Cards, and
-                      NetBanking inside checkout.
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                    <div className="bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 space-y-1.5">
-                      <p className="font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                        1. Complete Razorpay KYC
-                      </p>
-                      <p className="text-[#786259] dark:text-[#C9B7AE] leading-relaxed">
-                        Sign up at razorpay.com with your Indian bank account and PAN, then enable
-                        UPI, Cards, and NetBanking in the dashboard.
-                      </p>
-                    </div>
-                    <div className="bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 space-y-1.5">
-                      <p className="font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                        2. Configure Environment Secrets
-                      </p>
-                      <p className="text-[#786259] dark:text-[#C9B7AE] leading-relaxed">
-                        Add <code className="font-mono">RAZORPAY_KEY_ID</code> and{' '}
-                        <code className="font-mono">RAZORPAY_KEY_SECRET</code> to your server
-                        environment (never in client code or zip files).
-                      </p>
-                    </div>
-                    <div className="bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 space-y-1.5">
-                      <p className="font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                        3. Automatic Live Verification
-                      </p>
-                      <p className="text-[#786259] dark:text-[#C9B7AE] leading-relaxed">
-                        Checkout switches automatically to live Razorpay orders with server-side
-                        HMAC-SHA256 signature verification.
-                      </p>
-                    </div>
-                  </div>
-                </section>
-              </div>
-            )}
-          </div>
+          <AdminDashboard catalogCount={catalogCount} onOpenDocs={onOpenDocs} />
         )}
       </div>
     </div>

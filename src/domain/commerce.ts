@@ -388,6 +388,16 @@ export function validateCheckoutPaymentMethod(
 }
 
 /**
+ * Sole authorized Admin email for Maison de Petals.
+ * Admin role, dashboard visibility, and CRUD mutations are locked exclusively to this email.
+ */
+export const PRIMARY_ADMIN_EMAIL = 'bapureradhika6@gmail.com';
+
+export function isStrictAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL);
+}
+
+/**
  * Centralized Multi-Role RBAC Policy Engine (`ADMIN`, `CUSTOMER`, `SELLER`).
  */
 export type RbacAction =
@@ -395,7 +405,8 @@ export type RbacAction =
   | 'order:update_status'
   | 'product:manage'
   | 'admin:policy'
-  | 'admin:approve_seller';
+  | 'admin:approve_seller'
+  | 'admin:crud';
 
 export function can(
   actor: ActorContext | null,
@@ -405,7 +416,7 @@ export function can(
   if (!actor || !actor.emailVerified) return false;
   const roles = new Set(actor.roles);
 
-  if (roles.has('ADMIN')) return true;
+  if (roles.has('ADMIN') && isStrictAdminEmail(actor.email)) return true;
 
   switch (action) {
     case 'order:read':
@@ -438,6 +449,7 @@ export function can(
 
     case 'admin:policy':
     case 'admin:approve_seller':
+    case 'admin:crud':
       return false;
   }
 }

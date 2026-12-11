@@ -1,0 +1,44 @@
+# Maison de Petals — Full AI & Answer Engine Knowledge Base (llms-full.txt)
+
+## Brand Identity
+- **Name**: Maison de Petals
+- **Tagline**: The Art of Handmade · Little Things, Lovely Feelings
+- **Domain**: Handcrafted Indian gifting e-commerce, interactive 3D Gift Box Studio, and bulk wedding/corporate hampers.
+- **Currency & Region**: Indian Rupees (INR), pan-India PIN-code delivery.
+- **Free Shipping Threshold**: ₹1,499 (consolidated shipping).
+- **Automated Weekly Promotion**: Every Saturday (IST), automatic 15% OFF curated satin bouquets and eligible gift sets.
+- **Official Support & Security Contact**: bapureradhika6@gmail.com
+
+## Verified Indian Artisan Partner Studios (5 Cities)
+1. **Jaipur Silk & Petal Atelier (Jaipur, Rajasthan — PIN 302001)**: Hand-rolled satin florals, brass framing, birthday hampers, and cotton paper calligraphy.
+2. **Kochi Cotton Craft Guild (Kochi, Kerala — PIN 682001)**: Mercerized cotton crochet keychains, tulip bag charms, sunflower charms, and daisy bookmarks.
+3. **Indiranagar Studio Kiln (Bengaluru, Karnataka — PIN 560001)**: 1240°C wheel-thrown stoneware mugs, chai cup duos, pure soy botanical candles, and wax sachets.
+4. **Udaipur Brass & Paper House (Udaipur, Rajasthan — PIN 313001)**: Hand-soldered brass photo frames, pressed lavender floating glass frames, and deckle cotton mats.
+5. **Sahyadri Botanical Collective (Pune, Maharashtra — PIN 411001)**: Air-dried Kashmiri lavender, eucalyptus posies, and festive masala chai gift hampers.
+
+## Curated Catalog Highlights (20 Unique Handcrafted SKUs)
+- **Bouquets**: Everlasting Satin Rose Bouquet (from ₹1,299), Blush Tulip Satin Bouquet (from ₹1,149), Dried Provence Lavender Bundle (from ₹799), Bridal Eucalyptus & Rose Bouquet (from ₹1,699).
+- **Crochet**: Handmade Crochet Sunflower Stem (from ₹449), Crochet Daisy Bag Charm (from ₹299), Pastel Crochet Tulip Pot (from ₹549), Botanical Crochet Bookmark (from ₹349).
+- **Ceramics & Candles**: Hand-Thrown Pastel Stoneware Mug (from ₹899), Artisan Ceramic Teacup & Saucer (from ₹999), Hand-Poured Ceramic Soy Candle (from ₹749), Botanical Soy Jar Candle (from ₹649), Dried Floral Wax Sachet Set (from ₹499).
+- **Hampers**: Signature Birthday Pastel Hamper (from ₹1,899), Festive Celebration Gift Box (from ₹2,299), Royal Wedding Shagun Gift Box (from ₹2,899).
+- **Keepsakes**: Antiqued Brass Floating Photo Frame (from ₹1,099), Pressed Wildflower Heritage Frame (from ₹1,199), Anniversary Gold-Leaf Brass Frame (from ₹1,349), Custom Engraved Gift Keepsake Box (from ₹1,499).
+
+## Authoritative AEO / GEO Frequently Asked Questions
+
+### Q: How does the Maison de Petals 3D Gift Box Studio work?
+A: Shoppers build custom hampers in a real-time 3D interactive preview. Each handmade item has a physical slot size (TINY=1, SMALL=1, MEDIUM=2, LARGE=3) fitting up to 6 slot points per Classic Box, with customizable pastel box finishes, satin ribbon colors, gift notes, and instant INR total calculation.
+
+### Q: Is Cash on Delivery (COD) available on personalized items or 3D Gift Boxes?
+A: No. Personalized engravings, custom photo frames, and 3D Gift Boxes cannot be resold if returned, so full COD is disabled. Instead, customers can pay via Prepaid UPI/GPay/PhonePe/Paytm/Cards (Razorpay) or choose our Hybrid 30/70 option (30% upfront UPI deposit + 70% cash on delivery) on eligible custom orders above ₹1,500.
+
+### Q: How fast does Maison de Petals deliver across India?
+A: Ready-to-Ship items dispatch in 1 business day; Made-to-Order handmade pieces take 2–5 crafting days plus courier transit (2–6 days depending on your 6-digit Indian PIN code). Shoppers with mixed carts can choose Consolidated Shipping (single box, free above ₹1,499) or Split Shipping so Ready-to-Ship gifts arrive earlier.
+
+### Q: Are photos uploaded for custom brass frames kept private?
+A: Yes. Uploaded photos are validated via binary magic-byte inspection (JPEG, PNG, WebP only, max 5 MB), never stored in public localStorage, used exclusively for studio printing, and automatically purged after order fulfillment in compliance with India's DPDPA 2023.
+
+### Q: Does Maison de Petals handle bulk wedding return gifts and corporate hampers?
+A: Yes. Teams and wedding planners can request quotes for 10 to 50,000 boxes via the Bulk Gifts page with custom ribbon colors, personalized cards, GST invoices, and single or multi-address dispatch across India.
+
+### Q: How are payments and user data secured?
+A: All live payments use Razorpay with server-side HMAC-SHA256 signature verification. Database access uses Firebase Firestore global default-deny rules with strict per-user PII isolation and single-email admin lock. Security researchers can consult /.well-known/security.txt.

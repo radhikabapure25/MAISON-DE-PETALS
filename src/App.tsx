@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Moon, ShoppingBag, Sun, UserCircle2, X } from 'lucide-react';
+import { Moon, Shield, ShoppingBag, Sun, UserCircle2, X } from 'lucide-react';
 import { INITIAL_CATALOG } from './domain/catalog';
 import { computeCompositeCartKey } from './domain/commerce';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -16,9 +16,11 @@ import { GeminiConciergeDrawer } from './components/GeminiConciergeDrawer';
 import { AuthModal } from './components/AuthModal';
 import { BlogPage } from './components/BlogPage';
 import { DocumentationPage } from './components/DocumentationPage';
+import { LegalPoliciesPage, type LegalTab } from './components/LegalPoliciesPage';
 import { NotificationCenter } from './components/NotificationCenter';
 import { ScrollProgressThread } from './components/HandDrawnArt';
 import { evaluateSaturdayOffer } from './domain/saturdayOffers';
+import { applyRouteSeo } from './domain/seo';
 import type { CartLineItem, PinCodeServiceability, Product } from './domain/types';
 
 type ActiveRoute =
@@ -29,17 +31,72 @@ type ActiveRoute =
   | 'docs'
   | 'corporate'
   | 'maps'
-  | 'workspace';
+  | 'workspace'
+  | 'legal';
+
+const LEGAL_TABS: LegalTab[] = ['security', 'terms', 'privacy', 'shipping', 'cookies'];
+
+function parseInitialHash(): { route: ActiveRoute; legalTab: LegalTab } {
+  if (typeof window === 'undefined') return { route: 'boutique', legalTab: 'security' };
+  const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  if (raw.startsWith('legal/')) {
+    const sub = raw.slice('legal/'.length) as LegalTab;
+    return {
+      route: 'legal',
+      legalTab: LEGAL_TABS.includes(sub) ? sub : 'security',
+    };
+  }
+  if (raw === 'legal') return { route: 'legal', legalTab: 'security' };
+  const directRoutes: ActiveRoute[] = [
+    'boutique',
+    'studio',
+    'offer',
+    'blog',
+    'docs',
+    'corporate',
+    'maps',
+    'workspace',
+  ];
+  if (directRoutes.includes(raw as ActiveRoute)) {
+    return { route: raw as ActiveRoute, legalTab: 'security' };
+  }
+  return { route: 'boutique', legalTab: 'security' };
+}
 
 function MaisonDePetalsAppShell() {
-  const { isAuthenticated, profile, sellerProducts, openAuthModal } = useAuth();
-  const [route, setRoute] = useState<ActiveRoute>('boutique');
+  const {
+    isAuthenticated,
+    isAdmin,
+    profile,
+    sellerProducts,
+    openAuthModal,
+    setActiveWorkspaceRole,
+  } = useAuth();
+  const initialHash = useMemo(() => parseInitialHash(), []);
+  const [route, setRoute] = useState<ActiveRoute>(initialHash.route);
+  const [legalTab, setLegalTab] = useState<LegalTab>(initialHash.legalTab);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
+  const openLegalPage = (tab: LegalTab) => {
+    setLegalTab(tab);
+    setRoute('legal');
+  };
+
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [route]);
+    applyRouteSeo(route, legalTab);
+  }, [route, legalTab]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseInitialHash();
+      setRoute(parsed.route);
+      setLegalTab(parsed.legalTab);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -118,12 +175,12 @@ function MaisonDePetalsAppShell() {
     [clockTick, previewSaturday]
   );
 
-  // Combine curated catalog + live Firestore seller-published SKUs
+  // Combine curated catalog + live active Firestore seller/admin-published SKUs
   const allProducts = useMemo(() => {
     const existingIds = new Set(INITIAL_CATALOG.map((p) => p.id));
     const merged = [...INITIAL_CATALOG];
     for (const sp of sellerProducts) {
-      if (!existingIds.has(sp.id)) merged.unshift(sp);
+      if (sp.active !== false && !existingIds.has(sp.id)) merged.unshift(sp);
     }
     return merged;
   }, [sellerProducts]);
@@ -343,6 +400,21 @@ function MaisonDePetalsAppShell() {
               )}
             </button>
 
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWorkspaceRole('ADMIN');
+                  setRoute('workspace');
+                }}
+                aria-label="Open Admin Dashboard"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold rounded-full bg-[#4A3731] dark:bg-[#D6B8AA] text-white dark:text-[#1C1614] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </button>
+            )}
+
             {isAuthenticated ? (
               <button
                 type="button"
@@ -479,60 +551,127 @@ function MaisonDePetalsAppShell() {
             onOpenDocs={() => setRoute('docs')}
           />
         )}
+
+        {route === 'legal' && (
+          <LegalPoliciesPage
+            activeTab={legalTab}
+            onSelectTab={(tab) => setLegalTab(tab)}
+            onBackToShop={() => setRoute('boutique')}
+          />
+        )}
       </main>
 
       {/* Quiet Editorial Footer (hidden on full-bleed 3D Studio route) */}
       {route !== 'studio' && (
         <footer className="bg-[#FFFDFB] dark:bg-[#1C1614] border-t border-[#E8DDD3] dark:border-[#3A2E29] pt-10 pb-20 sm:pb-12 px-6 transition-colors duration-300">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-xs text-[#786259] dark:text-[#C9B7AE]">
-            <div>
-              <p className="font-sans text-sm font-semibold tracking-[0.2em] uppercase text-[#4A3731] dark:text-[#F9F2EC]">
-                MAISON DE PETALS
-              </p>
-              <p className="text-[10px] tracking-[0.22em] uppercase text-[#8B6D62] dark:text-[#C4A295] mt-1">
-                The Art of Handmade · ♡ Handmade with love ♡
-              </p>
-              <p className="mt-2">
-                Crafted by 5 Indian artisan studios · GPay, PhonePe, Paytm, Cards &amp; Razorpay ·
-                Private photo printing
-              </p>
+          <div className="max-w-7xl mx-auto space-y-6 text-xs text-[#786259] dark:text-[#C9B7AE]">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+              <div>
+                <p className="font-sans text-sm font-semibold tracking-[0.2em] uppercase text-[#4A3731] dark:text-[#F9F2EC]">
+                  MAISON DE PETALS
+                </p>
+                <p className="text-[10px] tracking-[0.22em] uppercase text-[#8B6D62] dark:text-[#C4A295] mt-1">
+                  The Art of Handmade · ♡ Handmade with love ♡
+                </p>
+                <p className="mt-2">
+                  Crafted by 5 Indian artisan studios · GPay, PhonePe, Paytm, Cards &amp; Razorpay ·
+                  Private photo printing
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-5">
+                <button
+                  type="button"
+                  onClick={() => setRoute('workspace')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  My Orders &amp; Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoute('studio')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  3D Gift Box Maker
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoute('blog')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Journal (10 Posts)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoute('maps')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Artisan Map
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoute('docs')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Technical Docs
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-5">
-              <button
-                type="button"
-                onClick={() => setRoute('workspace')}
-                className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
-              >
-                My Orders &amp; Account
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoute('studio')}
-                className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
-              >
-                3D Gift Box Maker
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoute('blog')}
-                className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
-              >
-                Journal (10 Posts)
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoute('maps')}
-                className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
-              >
-                Artisan Map
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoute('docs')}
-                className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
-              >
-                Technical Docs
-              </button>
+
+            {/* Pre-Production Trust, Legal & Discovery Bar */}
+            <div className="pt-5 border-t border-[#E8DDD3]/70 dark:border-[#3A2E29] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[11px]">
+              <div className="flex flex-wrap items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('security')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Security Policy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('terms')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Terms &amp; Conditions
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('privacy')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Privacy Policy (DPDPA)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('shipping')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Shipping &amp; Returns
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('cookies')}
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC] cursor-pointer"
+                >
+                  Cookies
+                </button>
+                <a
+                  href="./llms.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC]"
+                >
+                  llms.txt
+                </a>
+                <a
+                  href="./sitemap.xml"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#8B6D62] dark:hover:text-[#E5C9BC]"
+                >
+                  Sitemap
+                </a>
+              </div>
               <span>© {new Date().getFullYear()} Maison de Petals</span>
             </div>
           </div>

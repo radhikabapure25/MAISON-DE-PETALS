@@ -1,33 +1,43 @@
 import type { Product, StorePolicy, VendorDetails } from './types';
 
+const ASSET_BASE =
+  typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+    ? import.meta.env.BASE_URL
+    : '/';
+
+export function resolveAssetUrl(relativePath: string): string {
+  const base = ASSET_BASE.endsWith('/') ? ASSET_BASE : `${ASSET_BASE}/`;
+  return `${base}${relativePath.replace(/^\/+/, '')}`;
+}
+
 // Exclusive unbranded hero editorial photograph (never duplicated on product cards)
-export const IMG_HERO_HAMPER = '/src/assets/images/hero_handicraft_unboxing_1796036282263.jpg';
+export const IMG_HERO_HAMPER = resolveAssetUrl('src/assets/images/hero_handicraft_unboxing_1796036282263.jpg');
 
 // 20 unique real-world studio product photographs (1:1 mapping — zero repeats across catalog)
-export const IMG_SATIN_BOUQUET = '/src/assets/images/product_satin_bouquet_1796026169919.jpg';
-export const IMG_BOUQUET_DETAIL = '/src/assets/images/product_bouquet_detail_1796031738516.jpg';
-export const IMG_TULIP_BOUQUET = '/src/assets/images/product_tulip_bouquet_1796034054663.jpg';
-export const IMG_DRIED_LAVENDER = '/src/assets/images/product_dried_lavender_1796034054963.jpg';
-export const IMG_BRIDAL_BOUQUET = '/src/assets/images/product_bridal_eucalyptus_bouquet_1796036287412.jpg';
+export const IMG_SATIN_BOUQUET = resolveAssetUrl('src/assets/images/product_satin_bouquet_1796026169919.jpg');
+export const IMG_BOUQUET_DETAIL = resolveAssetUrl('src/assets/images/product_bouquet_detail_1796031738516.jpg');
+export const IMG_TULIP_BOUQUET = resolveAssetUrl('src/assets/images/product_tulip_bouquet_1796034054663.jpg');
+export const IMG_DRIED_LAVENDER = resolveAssetUrl('src/assets/images/product_dried_lavender_1796034054963.jpg');
+export const IMG_BRIDAL_BOUQUET = resolveAssetUrl('src/assets/images/product_bridal_eucalyptus_bouquet_1796036287412.jpg');
 
-export const IMG_CROCHET_DAISY = '/src/assets/images/product_crochet_daisy_1796026171367.jpg';
-export const IMG_CROCHET_TULIP = '/src/assets/images/product_crochet_tulip_1796034055517.jpg';
-export const IMG_CROCHET_SUNFLOWER = '/src/assets/images/product_crochet_sunflower_real_1796036283168.jpg';
-export const IMG_CROCHET_BOOKMARK = '/src/assets/images/product_crochet_bookmark_real_1796036285829.jpg';
+export const IMG_CROCHET_DAISY = resolveAssetUrl('src/assets/images/product_crochet_daisy_1796026171367.jpg');
+export const IMG_CROCHET_TULIP = resolveAssetUrl('src/assets/images/product_crochet_tulip_1796034055517.jpg');
+export const IMG_CROCHET_SUNFLOWER = resolveAssetUrl('src/assets/images/product_crochet_sunflower_real_1796036283168.jpg');
+export const IMG_CROCHET_BOOKMARK = resolveAssetUrl('src/assets/images/product_crochet_bookmark_real_1796036285829.jpg');
 
-export const IMG_STONEWARE_MUG = '/src/assets/images/product_stoneware_mug_1796031734052.jpg';
-export const IMG_SOY_CANDLE = '/src/assets/images/product_soy_candle_1796031734875.jpg';
-export const IMG_WAX_SACHET = '/src/assets/images/product_wax_sachet_1796031737207.jpg';
-export const IMG_CERAMIC_TEACUP = '/src/assets/images/product_ceramic_teacup_1796034058078.jpg';
-export const IMG_CERAMIC_CANDLE = '/src/assets/images/product_ceramic_candle_1796026172487.jpg';
+export const IMG_STONEWARE_MUG = resolveAssetUrl('src/assets/images/product_stoneware_mug_1796031734052.jpg');
+export const IMG_SOY_CANDLE = resolveAssetUrl('src/assets/images/product_soy_candle_1796031734875.jpg');
+export const IMG_WAX_SACHET = resolveAssetUrl('src/assets/images/product_wax_sachet_1796031737207.jpg');
+export const IMG_CERAMIC_TEACUP = resolveAssetUrl('src/assets/images/product_ceramic_teacup_1796034058078.jpg');
+export const IMG_CERAMIC_CANDLE = resolveAssetUrl('src/assets/images/product_ceramic_candle_1796026172487.jpg');
 
-export const IMG_BIRTHDAY_HAMPER = '/src/assets/images/product_birthday_hamper_1796026173138.jpg';
-export const IMG_FESTIVE_HAMPER = '/src/assets/images/product_festive_hamper_1796034056791.jpg';
-export const IMG_WEDDING_SHAGUN_BOX = '/src/assets/images/product_wedding_shagun_box_1796036286969.jpg';
+export const IMG_BIRTHDAY_HAMPER = resolveAssetUrl('src/assets/images/product_birthday_hamper_1796026173138.jpg');
+export const IMG_FESTIVE_HAMPER = resolveAssetUrl('src/assets/images/product_festive_hamper_1796034056791.jpg');
+export const IMG_WEDDING_SHAGUN_BOX = resolveAssetUrl('src/assets/images/product_wedding_shagun_box_1796036286969.jpg');
 
-export const IMG_BRASS_FRAME = '/src/assets/images/product_brass_frame_1796031737437.jpg';
-export const IMG_PRESSED_FRAME = '/src/assets/images/product_pressed_frame_1796034058790.jpg';
-export const IMG_ANNIVERSARY_FRAME = '/src/assets/images/product_anniversary_brass_frame_1796036289204.jpg';
+export const IMG_BRASS_FRAME = resolveAssetUrl('src/assets/images/product_brass_frame_1796031737437.jpg');
+export const IMG_PRESSED_FRAME = resolveAssetUrl('src/assets/images/product_pressed_frame_1796034058790.jpg');
+export const IMG_ANNIVERSARY_FRAME = resolveAssetUrl('src/assets/images/product_anniversary_brass_frame_1796036289204.jpg');
 
 export const DEFAULT_STORE_POLICY: StorePolicy = {
   allowHybridDeposit: true,

@@ -1,15 +1,205 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-IN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#8B6D62" />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+    <meta name="author" content="Maison de Petals" />
+    <meta name="keywords" content="handmade Indian gifts, satin rose bouquet India, custom 3D gift box, crochet flowers India, stoneware ceramic mugs, wedding return gifts India, corporate gift hampers, Maison de Petals" />
+
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%238B6D62'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='%23FAF5F0' font-family='Georgia,serif' font-size='32' font-weight='600'%3EM%3C/text%3E%3C/svg%3E" />
-    <title>MAISON DE PETALS — The Art of Handmade</title>
-    <meta name="description" content="Little Things, Lovely Feelings. A curated world of beautiful handmade treasures made with love across 5 Indian artisan studios — everlasting blooms, pastel stoneware, crochet charms, interactive 3D gift box studio, and pan-India delivery." />
-    <meta property="og:title" content="MAISON DE PETALS — The Art of Handmade" />
-    <meta property="og:description" content="Little Things, Lovely Feelings. A curated world of beautiful handmade treasures made with love across 5 Indian artisan studios — everlasting blooms, pastel stoneware, crochet charms, interactive 3D gift box studio, and pan-India delivery." />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="alternate" type="text/plain" href="./llms.txt" title="LLM Context (llms.txt)" />
+    <link rel="alternate" type="text/plain" href="./llms-full.txt" title="Full AI Knowledge Base (llms-full.txt)" />
+
+    <title>Maison de Petals — Handcrafted Indian Gifts &amp; 3D Gift Boxes</title>
+    <meta name="description" content="Shop handcrafted Indian bouquets, crochet charms, stoneware mugs, and custom 3D gift boxes from 5 artisan studios with pan-India delivery and UPI checkout." />
+
+    <!-- OpenGraph Social Cards -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Maison de Petals" />
+    <meta property="og:locale" content="en_IN" />
+    <meta property="og:title" content="Maison de Petals — Handcrafted Indian Gifts &amp; 3D Gift Boxes" />
+    <meta property="og:description" content="Shop handcrafted Indian bouquets, crochet charms, stoneware mugs, and custom 3D gift boxes from 5 artisan studios with pan-India delivery and UPI checkout." />
+
+    <!-- Twitter / X Cards -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Maison de Petals — Handcrafted Indian Gifts &amp; 3D Gift Boxes" />
+    <meta name="twitter:description" content="Shop handcrafted Indian bouquets, crochet charms, stoneware mugs, and custom 3D gift boxes from 5 artisan studios with pan-India delivery and UPI checkout." />
+
+    <!-- Schema.org JSON-LD (SEO, GEO & AEO Rich Graph: OnlineStore + WebSite + Featured Products + FAQPage) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "OnlineStore",
+            "@id": "#organization",
+            "name": "Maison de Petals",
+            "alternateName": "Maison de Petals — The Art of Handmade",
+            "slogan": "Little Things, Lovely Feelings.",
+            "description": "Curated Indian handcrafted gifting boutique connecting 5 verified artisan studios in Jaipur, Kochi, Bengaluru, Udaipur, and Pune with an interactive 3D Gift Box Studio and pan-India delivery.",
+            "email": "mailto:bapureradhika6@gmail.com",
+            "areaServed": {
+              "@type": "Country",
+              "name": "India"
+            },
+            "currenciesAccepted": "INR",
+            "paymentAccepted": "UPI, Google Pay, PhonePe, Paytm, Credit Card, Debit Card, NetBanking, Razorpay, Cash on Delivery (Non-Custom Items)",
+            "priceRange": "₹299 - ₹2,899"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "#website",
+            "name": "Maison de Petals",
+            "publisher": { "@id": "#organization" },
+            "inLanguage": "en-IN"
+          },
+          {
+            "@type": "ItemList",
+            "name": "Featured Handcrafted Indian Gifts",
+            "numberOfItems": 5,
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "item": {
+                  "@type": "Product",
+                  "name": "Everlasting Satin Rose Bouquet",
+                  "category": "Bouquets",
+                  "brand": { "@type": "Brand", "name": "Maison de Petals" },
+                  "offers": {
+                    "@type": "Offer",
+                    "priceCurrency": "INR",
+                    "price": "1299",
+                    "availability": "https://schema.org/InStock"
+                  }
+                }
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "item": {
+                  "@type": "Product",
+                  "name": "Handmade Crochet Sunflower Stem",
+                  "category": "Crochet",
+                  "brand": { "@type": "Brand", "name": "Maison de Petals" },
+                  "offers": {
+                    "@type": "Offer",
+                    "priceCurrency": "INR",
+                    "price": "449",
+                    "availability": "https://schema.org/InStock"
+                  }
+                }
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "item": {
+                  "@type": "Product",
+                  "name": "Hand-Thrown Pastel Stoneware Mug",
+                  "category": "Ceramics & Candles",
+                  "brand": { "@type": "Brand", "name": "Maison de Petals" },
+                  "offers": {
+                    "@type": "Offer",
+                    "priceCurrency": "INR",
+                    "price": "899",
+                    "availability": "https://schema.org/InStock"
+                  }
+                }
+              },
+              {
+                "@type": "ListItem",
+                "position": 4,
+                "item": {
+                  "@type": "Product",
+                  "name": "Signature Birthday Pastel Hamper",
+                  "category": "Hampers",
+                  "brand": { "@type": "Brand", "name": "Maison de Petals" },
+                  "offers": {
+                    "@type": "Offer",
+                    "priceCurrency": "INR",
+                    "price": "1899",
+                    "availability": "https://schema.org/InStock"
+                  }
+                }
+              },
+              {
+                "@type": "ListItem",
+                "position": 5,
+                "item": {
+                  "@type": "Product",
+                  "name": "Antiqued Brass Floating Photo Frame",
+                  "category": "Keepsakes",
+                  "brand": { "@type": "Brand", "name": "Maison de Petals" },
+                  "offers": {
+                    "@type": "Offer",
+                    "priceCurrency": "INR",
+                    "price": "1099",
+                    "availability": "https://schema.org/InStock"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How does the Maison de Petals 3D Gift Box Studio work?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "You can customize a handcrafted gift box in real-time 3D by selecting pastel box styles, satin ribbon colors, handmade items (up to 6 physical slot points), and a personalized gift note with instant INR pricing."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is Cash on Delivery available on personalized gifts and custom 3D gift boxes?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Cash on Delivery is unavailable on personalized items and custom 3D gift boxes because handmade custom pieces cannot be resold if returned. You can pay via Prepaid UPI/GPay/PhonePe/Paytm/Cards or use our 30% UPI upfront + 70% cash on delivery hybrid option on eligible orders above ₹1,500."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How fast is pan-India delivery and when is shipping free?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Consolidated pan-India shipping is free on orders above ₹1,499. Ready-to-Ship gifts dispatch within 1 business day, while Made-to-Order artisan creations take 2 to 5 crafting days plus 6-digit PIN-code courier transit."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "When is the Saturday 15% OFF offer active?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Maison de Petals automatically unlocks 15% OFF curated bouquets and eligible handmade gifts every Saturday in Indian Standard Time (IST) on the Offers page."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Are custom photos uploaded for brass frames kept private?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Uploaded photos undergo binary magic-byte validation (JPEG, PNG, WebP only), are used strictly for studio printing of your order, and are automatically deleted after fulfillment under India's DPDPA 2023."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Maison de Petals accept bulk wedding and corporate hamper orders?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. You can submit bulk gift inquiries for 10 to 50,000 handcrafted boxes with GST invoicing, custom ribbon colors, and multi-PIN pan-India dispatch via our Bulk Gifts page."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

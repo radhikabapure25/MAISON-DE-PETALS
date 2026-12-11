@@ -1,0 +1,23 @@
+# Maison de Petals — The Art of Handmade
+
+> Little Things, Lovely Feelings. Maison de Petals is an Indian handcrafted gifting boutique connecting 5 verified artisan studios (Jaipur, Kochi, Bengaluru, Udaipur, and Pune) with shoppers nationwide through 20 curated handmade treasures, an interactive 3D Gift Box Studio, live PIN-code delivery estimation, and UPI/Razorpay checkout.
+
+## Core Storefront & Experiences
+- [Boutique Shop](./): Curated catalog of 20 handmade gifts across Bouquets, Crochet, Ceramics & Candles, Hampers, and Keepsakes (INR ₹299 – ₹2,899).
+- [3D Gift Box Studio](./#studio): Real-time WebGL 3D custom gift box maker with physical slot-capacity validation (max 6 slot points), custom ribbon/box finishes, and live pricing.
+- [Saturday 15% OFF Offers](./#offer): Automated IST Saturday 15% discount promo on handcrafted bouquets and gift sets, plus free pan-India shipping above ₹1,499.
+- [Artisan Journal](./#blog): 10 shoppable editorial stories on handmade Indian florals, crochet care, ceramic stoneware, and wedding return gifting.
+- [Bulk & Corporate Gifting](./#corporate): Custom wedding favors and corporate hampers (10+ boxes) with GST invoicing, ribbon branding, and multi-PIN delivery quotes.
+- [Artisan Studios Map](./#maps): Interactive map of our 5 verified Indian craft studios.
+
+## Trust, Legal & Security Policies
+- [Security Policy](./#legal/security): Defense-in-depth Firestore default-deny rules, Razorpay HMAC-SHA256 verification, magic-byte photo upload validation, and vulnerability disclosure (`bapureradhika6@gmail.com`).
+- [Terms & Conditions](./#legal/terms): Handcrafted variation notice, INR GST pricing, personalized order payment rules, and Indian governing law.
+- [Privacy Policy (DPDPA 2023)](./#legal/privacy): Personal data practices, photo print auto-deletion, and Data Principal rights under India's DPDPA 2023.
+- [Shipping & Refund Policy](./#legal/shipping): Ready-to-Ship (24h dispatch) vs Made-to-Order (2–5 days), Consolidated vs Split Shipping, and 48h damage replacement guarantee.
+- [Cookies & Browser Storage](./#legal/cookies): Strictly essential local storage transparency with zero third-party ad trackers.
+
+## Machine-Readable Discovery Files
+- [Full Catalog & AEO Knowledge Base](./llms-full.txt): Complete product specs, INR prices, studio provenance, and authoritative FAQ answers for AI assistants.
+- [XML Sitemap](./sitemap.xml): Search engine index of all public storefront and policy routes.
+- [Security Disclosure (RFC 9116)](./.well-known/security.txt): Official security contact and disclosure policy.

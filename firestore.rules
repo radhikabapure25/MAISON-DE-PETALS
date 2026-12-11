@@ -27,16 +27,9 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email in ['bapureradhika6@gmail.com', 'roshanrdrheal@gmail.com'];
-    }
-
+    // Sole Store Admin: strictly locked to verified bapureradhika6@gmail.com
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerified() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        'ADMIN' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles
-      );
+      return isVerified() && request.auth.token.email == 'bapureradhika6@gmail.com';
     }
 
     function isApprovedSeller() {
@@ -169,7 +162,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isBootstrappedAdmin() ||
+          isAdmin() ||
           (incoming().roles.hasOnly(['CUSTOMER']) && incoming().sellerApproved == false)
         );
 
@@ -177,23 +170,27 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          (
+            isAdmin()
+            && (userId == request.auth.uid || !('ADMIN' in incoming().roles))
+          ) ||
           (
             request.auth.uid == userId
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sellerStudioName', 'pickupPincode', 'updatedAt'])
           )
         );
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
     }
 
     // --- Collection: /products/{productId} ---
     match /products/{productId} {
       allow get: if isValidId(productId);
-      allow list: if resource.data.active == true || (isSignedIn() && resource.data.sellerId == request.auth.uid) || isBootstrappedAdmin();
+      allow list: if resource.data.active == true || (isSignedIn() && resource.data.sellerId == request.auth.uid) || isAdmin();
 
       allow create: if isVerified()
         && isValidId(productId)
@@ -225,7 +222,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(productId);
     }
 
     // --- Collection: /orders/{orderId} ---
@@ -242,16 +239,18 @@ service cloud.firestore {
         && (
           resource.data.customerId == request.auth.uid
           || request.auth.uid in resource.data.sellerIds
-          || isBootstrappedAdmin()
+          || isAdmin()
         );
 
       allow create: if isVerified()
         && isValidId(orderId)
         && isValidOrder(incoming())
-        && incoming().customerId == request.auth.uid
-        && incoming().status == 'CONFIRMED'
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().customerId == request.auth.uid && incoming().status == 'CONFIRMED')
+        );
 
       allow update: if isVerified()
         && isValidId(orderId)
@@ -272,13 +271,13 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(orderId);
     }
 
     // --- Collection: /corporateQuotes/{quoteId} ---
     match /corporateQuotes/{quoteId} {
       allow get: if isSignedIn() && isValidId(quoteId) && (existing().requesterId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.requesterId == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isSignedIn() && (resource.data.requesterId == request.auth.uid || isAdmin());
 
       allow create: if isVerified()
         && isValidId(quoteId)
@@ -293,10 +292,9 @@ service cloud.firestore {
         && isValidCorporateQuote(incoming())
         && incoming().requesterId == existing().requesterId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        && incoming().updatedAt == request.time;
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(quoteId);
     }
 
     // --- Collection: /storeConfig/{configId} ---

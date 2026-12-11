@@ -174,6 +174,7 @@ export interface FulfillmentEvaluation {
 
 export interface ActorContext {
   userId: string;
+  email?: string;
   roles: Role[];
   sellerApproved: boolean;
   emailVerified: boolean;

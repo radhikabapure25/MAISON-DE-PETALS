@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -19,7 +20,8 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
-import { DEFAULT_STORE_POLICY } from '../domain/catalog';
+import { DEFAULT_STORE_POLICY, IMG_BIRTHDAY_HAMPER } from '../domain/catalog';
+import { isStrictAdminEmail, PRIMARY_ADMIN_EMAIL } from '../domain/commerce';
 import type {
   CorporateQuoteRecord,
   OrderRecord,
@@ -29,11 +31,6 @@ import type {
   StorePolicy,
   UserProfileRecord,
 } from '../domain/types';
-
-const BOOTSTRAP_ADMIN_EMAILS = new Set([
-  'bapureradhika6@gmail.com',
-  'roshanrdrheal@gmail.com',
-]);
 
 export interface OtpChallengeResponse {
   ok: boolean;
@@ -56,6 +53,8 @@ interface AuthContextValue {
   user: User | null;
   credentialUser: CredentialUserSession | null;
   isAuthenticated: boolean;
+  isAdmin: boolean;
+  isCloudAdminSynced: boolean;
   authMethod: 'google' | 'github' | 'credentials' | 'otp' | null;
   otpVerified: boolean;
   profile: UserProfileRecord | null;
@@ -107,6 +106,67 @@ interface AuthContextValue {
     isCustomizable: boolean;
     stockQty: number;
   }) => Promise<void>;
+  updateAdminProduct: (
+    productId: string,
+    updates: {
+      title: string;
+      category: Product['category'];
+      priceInr: number;
+      fulfillmentType: Product['fulfillmentType'];
+      craftingLeadDays: number;
+      giftBoxEligible: boolean;
+      giftBoxSizeSlot: Product['giftBoxSizeSlot'];
+      isCustomizable: boolean;
+      stockQty: number;
+      active: boolean;
+    }
+  ) => Promise<void>;
+  deleteAdminProduct: (productId: string) => Promise<void>;
+  createAdminOrder: (input: {
+    customerName: string;
+    destPincode: string;
+    itemSummary: string;
+    itemCount: number;
+    totalInr: number;
+    paymentMethod: OrderRecord['paymentMethod'];
+    status: OrderStatus;
+    estimatedDeliveryText: string;
+    hasCustomizableItems: boolean;
+  }) => Promise<OrderRecord>;
+  updateAdminOrder: (
+    orderId: string,
+    updates: {
+      status: OrderStatus;
+      customerName: string;
+      destPincode: string;
+      estimatedDeliveryText: string;
+    }
+  ) => Promise<void>;
+  deleteAdminOrder: (orderId: string) => Promise<void>;
+  updateAdminUser: (
+    targetUid: string,
+    updates: {
+      displayName: string;
+      sellerStudioName?: string;
+      pickupPincode?: string;
+      sellerApproved: boolean;
+    }
+  ) => Promise<void>;
+  deleteAdminUser: (targetUid: string) => Promise<void>;
+  updateAdminCorporateQuote: (
+    quoteId: string,
+    updates: {
+      companyName: string;
+      contactName: string;
+      occasion: string;
+      quantity: number;
+      budgetPerBoxInr: number;
+      deliveryPincode: string;
+      notes: string;
+      status: CorporateQuoteRecord['status'];
+    }
+  ) => Promise<void>;
+  deleteAdminCorporateQuote: (quoteId: string) => Promise<void>;
   updateStorePolicy: (policy: StorePolicy) => Promise<void>;
   approveSellerRole: (targetUid: string, approved: boolean) => Promise<void>;
   requestSellerOnboarding: (studioName: string, pickupPincode: string) => Promise<void>;
@@ -185,14 +245,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const snap = await getDoc(userRef);
-        const isBootstrap = Boolean(
-          firebaseUser.emailVerified &&
-            firebaseUser.email &&
-            BOOTSTRAP_ADMIN_EMAILS.has(firebaseUser.email.toLowerCase())
+        const isSoleAdmin = Boolean(
+          firebaseUser.emailVerified && isStrictAdminEmail(firebaseUser.email)
         );
 
         if (!snap.exists()) {
-          const initialRoles: Role[] = isBootstrap
+          const initialRoles: Role[] = isSoleAdmin
             ? ['CUSTOMER', 'SELLER', 'ADMIN']
             : ['CUSTOMER'];
 
@@ -201,8 +259,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             displayName: (firebaseUser.displayName || 'Maison de Petals Member').slice(0, 100),
             email: (firebaseUser.email || 'member@maisondepetals.in').slice(0, 180),
             roles: initialRoles,
-            sellerApproved: isBootstrap,
-            ...(isBootstrap
+            sellerApproved: isSoleAdmin,
+            ...(isSoleAdmin
               ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
               : {}),
             createdAt: serverTimestamp(),
@@ -214,18 +272,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             displayName: String(payload.displayName),
             email: String(payload.email),
             roles: initialRoles,
-            sellerApproved: isBootstrap,
-            sellerStudioName: isBootstrap ? 'Maison de Petals Atelier' : undefined,
-            pickupPincode: isBootstrap ? '302001' : undefined,
+            sellerApproved: isSoleAdmin,
+            sellerStudioName: isSoleAdmin ? 'Maison de Petals Atelier' : undefined,
+            pickupPincode: isSoleAdmin ? '302001' : undefined,
           });
         } else {
           const data = snap.data();
+          const rawRoles: Role[] = Array.isArray(data.roles) ? (data.roles as Role[]) : ['CUSTOMER'];
+          // Strictly enforce single-email Admin lock on client profile hydration as well
+          const sanitizedRoles: Role[] = isSoleAdmin
+            ? Array.from(new Set<Role>([...rawRoles, 'CUSTOMER', 'SELLER', 'ADMIN']))
+            : rawRoles.filter((r) => r !== 'ADMIN');
+          if (sanitizedRoles.length === 0) sanitizedRoles.push('CUSTOMER');
+
           setProfile({
             uid: String(data.uid),
             displayName: String(data.displayName),
             email: String(data.email),
-            roles: Array.isArray(data.roles) ? (data.roles as Role[]) : ['CUSTOMER'],
-            sellerApproved: Boolean(data.sellerApproved),
+            roles: sanitizedRoles,
+            sellerApproved: isSoleAdmin ? true : Boolean(data.sellerApproved),
             sellerStudioName: data.sellerStudioName ? String(data.sellerStudioName) : undefined,
             pickupPincode: data.pickupPincode ? String(data.pickupPincode) : undefined,
           });
@@ -245,7 +310,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authReady || !user || !profile) return;
 
-    const isAdminUser = profile.roles.includes('ADMIN');
+    const isAdminUser = Boolean(user.emailVerified && isStrictAdminEmail(user.email));
     const isSellerUser = profile.roles.includes('SELLER') && profile.sellerApproved;
 
     const unsubscribers: Array<() => void> = [];
@@ -354,7 +419,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               subtitle: `Handcrafted by ${String(data.sellerName)}`,
               description: `Artisan SKU listed directly via Maison de Petals Seller Studio (${String(data.fulfillmentType)}).`,
               category: data.category,
-              imageUrl: '/src/assets/images/product_birthday_hamper_1796026173138.jpg',
+              imageUrl: IMG_BIRTHDAY_HAMPER,
               fulfillmentType: data.fulfillmentType,
               craftingLeadDays: Number(data.craftingLeadDays),
               giftBoxEligible: Boolean(data.giftBoxEligible),
@@ -475,16 +540,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { requiresOtp: true, challenge: data as OtpChallengeResponse };
     }
     const sessionUser = data.user as CredentialUserSession;
-    setSessionToken(String(data.token));
-    setCredentialUser(sessionUser);
-    setAuthMethod('credentials');
-    setProfile({
+    const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
       email: sessionUser.email,
-      roles: ['CUSTOMER'],
-      sellerApproved: false,
-    });
+      roles: isAdminSession ? ['CUSTOMER', 'SELLER', 'ADMIN'] : ['CUSTOMER'],
+      sellerApproved: isAdminSession,
+      ...(isAdminSession
+        ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
+        : {}),
+    };
+    setSessionToken(String(data.token));
+    setCredentialUser(sessionUser);
+    setAuthMethod('credentials');
+    setProfile(nextProfile);
+    if (isAdminSession) {
+      setAllUsers((prev) =>
+        prev.some((u) => u.uid === nextProfile.uid) ? prev : [nextProfile, ...prev]
+      );
+    }
     return { requiresOtp: false };
   };
 
@@ -508,16 +583,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const sessionUser = data.user as CredentialUserSession;
-    setSessionToken(String(data.token));
-    setCredentialUser(sessionUser);
-    setAuthMethod('credentials');
-    setProfile({
+    const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
       email: sessionUser.email,
-      roles: ['CUSTOMER'],
-      sellerApproved: false,
-    });
+      roles: isAdminSession ? ['CUSTOMER', 'SELLER', 'ADMIN'] : ['CUSTOMER'],
+      sellerApproved: isAdminSession,
+      ...(isAdminSession
+        ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
+        : {}),
+    };
+    setSessionToken(String(data.token));
+    setCredentialUser(sessionUser);
+    setAuthMethod('credentials');
+    setProfile(nextProfile);
+    if (isAdminSession) {
+      setAllUsers((prev) =>
+        prev.some((u) => u.uid === nextProfile.uid) ? prev : [nextProfile, ...prev]
+      );
+    }
     return { requiresOtp: false };
   };
 
@@ -562,16 +647,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const sessionUser = data.user as CredentialUserSession;
-    setSessionToken(String(data.token));
-    setCredentialUser(sessionUser);
-    setAuthMethod(sessionUser.uid.startsWith('cred_') ? 'credentials' : 'otp');
-    setProfile({
+    const isAdminSession = isStrictAdminEmail(sessionUser.email);
+    const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
       email: sessionUser.email,
-      roles: ['CUSTOMER'],
-      sellerApproved: false,
-    });
+      roles: isAdminSession ? ['CUSTOMER', 'SELLER', 'ADMIN'] : ['CUSTOMER'],
+      sellerApproved: isAdminSession,
+      ...(isAdminSession
+        ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
+        : {}),
+    };
+    setSessionToken(String(data.token));
+    setCredentialUser(sessionUser);
+    setAuthMethod(sessionUser.uid.startsWith('cred_') ? 'credentials' : 'otp');
+    setProfile(nextProfile);
+    if (isAdminSession) {
+      setAllUsers((prev) =>
+        prev.some((u) => u.uid === nextProfile.uid) ? prev : [nextProfile, ...prev]
+      );
+    }
   };
 
   const signOutUser = async () => {
@@ -591,6 +686,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAuthenticated = Boolean(user || credentialUser);
   const otpVerified = Boolean(credentialUser?.otpVerified || googleOtpVerified);
+  const isCloudAdminSynced = Boolean(user?.emailVerified && isStrictAdminEmail(user.email));
+  const isAdmin = Boolean(
+    isCloudAdminSynced || (!user && credentialUser && isStrictAdminEmail(credentialUser.email))
+  );
+
+  // Never let a non-admin session stay on the ADMIN workspace tab
+  useEffect(() => {
+    if (!isAdmin && activeWorkspaceRole === 'ADMIN') {
+      setActiveWorkspaceRole('CUSTOMER');
+    }
+  }, [isAdmin, activeWorkspaceRole]);
+
+  const assertAdmin = () => {
+    if (!isAdmin) {
+      throw new Error(`Admin actions are strictly restricted to ${PRIMARY_ADMIN_EMAIL}.`);
+    }
+  };
 
   const saveOrderToFirestore = async (
     order: Omit<OrderRecord, 'id' | 'createdAtLabel'>
@@ -703,7 +815,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     quoteId: string,
     status: CorporateQuoteRecord['status']
   ) => {
-    if (!user) return;
+    assertAdmin();
+    if (!user) {
+      setQuotes((prev) => prev.map((q) => (q.id === quoteId ? { ...q, status } : q)));
+      return;
+    }
     const path = `corporateQuotes/${quoteId}`;
     try {
       await updateDoc(doc(db, 'corporateQuotes', quoteId), {
@@ -726,15 +842,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isCustomizable: boolean;
     stockQty: number;
   }) => {
-    if (!user || !profile) return;
+    if (!profile) return;
+    const canPublish = isAdmin || (profile.roles.includes('SELLER') && profile.sellerApproved);
+    if (!canPublish) {
+      throw new Error('Only approved sellers or the store admin can publish studio products.');
+    }
     const productId = `sku-custom-${Date.now()}`;
+    const sellerName = (profile.sellerStudioName || profile.displayName || 'Maison de Petals Atelier').slice(0, 100);
+    const trimmedTitle = input.title.trim().slice(0, 120);
+
+    if (!user) {
+      const localProduct: Product = {
+        id: productId,
+        slug: productId,
+        sellerId: profile.uid,
+        sellerName,
+        pickupPincode: profile.pickupPincode || '302001',
+        title: trimmedTitle,
+        subtitle: `Handcrafted by ${sellerName}`,
+        description: `Artisan SKU listed directly via Maison de Petals Admin & Seller Studio (${input.fulfillmentType}).`,
+        category: input.category,
+        imageUrl: IMG_BIRTHDAY_HAMPER,
+        fulfillmentType: input.fulfillmentType,
+        craftingLeadDays: input.craftingLeadDays,
+        giftBoxEligible: input.giftBoxEligible,
+        giftBoxSizeSlot: input.giftBoxSizeSlot,
+        isCustomizable: input.isCustomizable,
+        customizationSchema: input.isCustomizable
+          ? { allowGiftNote: true, maxGiftNoteChars: 120, allowEngraving: true, maxEngravingChars: 20 }
+          : {},
+        model3DType: 'photo_frame',
+        variants: [
+          {
+            id: `${productId}-std`,
+            label: 'Studio Edition',
+            priceInr: input.priceInr,
+            weightGrams: 350,
+            stockQty: input.stockQty,
+          },
+        ],
+        rating: 4.9,
+        reviewCount: 1,
+        active: true,
+      };
+      setSellerProducts((prev) => [localProduct, ...prev]);
+      return;
+    }
+
     const path = `products/${productId}`;
     try {
       await setDoc(doc(db, 'products', productId), {
         id: productId,
         sellerId: user.uid,
-        sellerName: (profile.sellerStudioName || profile.displayName || 'Artisan Studio').slice(0, 100),
-        title: input.title.trim().slice(0, 120),
+        sellerName,
+        title: trimmedTitle,
         category: input.category,
         priceInr: input.priceInr,
         fulfillmentType: input.fulfillmentType,
@@ -752,7 +913,216 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const updateAdminProduct = async (
+    productId: string,
+    updates: {
+      title: string;
+      category: Product['category'];
+      priceInr: number;
+      fulfillmentType: Product['fulfillmentType'];
+      craftingLeadDays: number;
+      giftBoxEligible: boolean;
+      giftBoxSizeSlot: Product['giftBoxSizeSlot'];
+      isCustomizable: boolean;
+      stockQty: number;
+      active: boolean;
+    }
+  ) => {
+    assertAdmin();
+    const trimmedTitle = updates.title.trim().slice(0, 120);
+    if (!user) {
+      setSellerProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? {
+                ...p,
+                title: trimmedTitle,
+                category: updates.category,
+                fulfillmentType: updates.fulfillmentType,
+                craftingLeadDays: updates.craftingLeadDays,
+                giftBoxEligible: updates.giftBoxEligible,
+                giftBoxSizeSlot: updates.giftBoxSizeSlot,
+                isCustomizable: updates.isCustomizable,
+                active: updates.active,
+                variants: p.variants.map((v, idx) =>
+                  idx === 0
+                    ? { ...v, priceInr: updates.priceInr, stockQty: updates.stockQty }
+                    : v
+                ),
+              }
+            : p
+        )
+      );
+      return;
+    }
+    const path = `products/${productId}`;
+    try {
+      await updateDoc(doc(db, 'products', productId), {
+        title: trimmedTitle,
+        category: updates.category,
+        priceInr: updates.priceInr,
+        fulfillmentType: updates.fulfillmentType,
+        craftingLeadDays: updates.craftingLeadDays,
+        giftBoxEligible: updates.giftBoxEligible,
+        giftBoxSizeSlot: updates.giftBoxSizeSlot,
+        isCustomizable: updates.isCustomizable,
+        stockQty: updates.stockQty,
+        active: updates.active,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const deleteAdminProduct = async (productId: string) => {
+    assertAdmin();
+    if (!user) {
+      setSellerProducts((prev) => prev.filter((p) => p.id !== productId));
+      return;
+    }
+    const path = `products/${productId}`;
+    try {
+      await deleteDoc(doc(db, 'products', productId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  const createAdminOrder = async (input: {
+    customerName: string;
+    destPincode: string;
+    itemSummary: string;
+    itemCount: number;
+    totalInr: number;
+    paymentMethod: OrderRecord['paymentMethod'];
+    status: OrderStatus;
+    estimatedDeliveryText: string;
+    hasCustomizableItems: boolean;
+  }): Promise<OrderRecord> => {
+    assertAdmin();
+    const orderId = `ord-adm-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const orderNumber = `MDP-${String(Date.now()).slice(-6)}`;
+    const nowLabel = new Date().toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    const safeCodEligible = !input.hasCustomizableItems;
+    const safePaymentMethod: OrderRecord['paymentMethod'] =
+      input.hasCustomizableItems && input.paymentMethod === 'COD'
+        ? 'PREPAID_RAZORPAY'
+        : input.paymentMethod;
+    const upfrontPaidInr =
+      safePaymentMethod === 'PREPAID_RAZORPAY'
+        ? input.totalInr
+        : safePaymentMethod === 'HYBRID_30_70'
+        ? Math.round(input.totalInr * (storePolicy.hybridDepositPercent / 100))
+        : 0;
+    const codBalanceInr = Math.max(0, input.totalInr - upfrontPaidInr);
+    const ownerUid = user?.uid || profile?.uid || 'admin-atelier';
+
+    const record: OrderRecord = {
+      id: orderId,
+      orderNumber,
+      customerId: ownerUid,
+      customerName: input.customerName.trim().slice(0, 100),
+      destPincode: input.destPincode.trim().slice(0, 6),
+      shippingMode: 'CONSOLIDATED',
+      hasCustomizableItems: input.hasCustomizableItems,
+      codEligible: safeCodEligible,
+      paymentMethod: safePaymentMethod,
+      totalInr: input.totalInr,
+      upfrontPaidInr,
+      codBalanceInr,
+      itemCount: Math.max(1, input.itemCount),
+      itemSummary: input.itemSummary.trim().slice(0, 500),
+      sellerIds: [ownerUid],
+      estimatedDeliveryText: input.estimatedDeliveryText.trim().slice(0, 140),
+      status: input.status,
+      createdAtLabel: nowLabel,
+    };
+
+    if (!user) {
+      setOrders((prev) => [record, ...prev]);
+      return record;
+    }
+
+    const path = `orders/${orderId}`;
+    try {
+      await setDoc(doc(db, 'orders', orderId), {
+        orderNumber: record.orderNumber,
+        customerId: record.customerId,
+        customerName: record.customerName,
+        destPincode: record.destPincode,
+        shippingMode: record.shippingMode,
+        hasCustomizableItems: record.hasCustomizableItems,
+        codEligible: record.codEligible,
+        paymentMethod: record.paymentMethod,
+        totalInr: record.totalInr,
+        upfrontPaidInr: record.upfrontPaidInr,
+        codBalanceInr: record.codBalanceInr,
+        itemCount: record.itemCount,
+        itemSummary: record.itemSummary,
+        sellerIds: record.sellerIds,
+        estimatedDeliveryText: record.estimatedDeliveryText,
+        status: record.status,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return record;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const updateAdminOrder = async (
+    orderId: string,
+    updates: {
+      status: OrderStatus;
+      customerName: string;
+      destPincode: string;
+      estimatedDeliveryText: string;
+    }
+  ) => {
+    assertAdmin();
+    const cleaned = {
+      status: updates.status,
+      customerName: updates.customerName.trim().slice(0, 100),
+      destPincode: updates.destPincode.trim().slice(0, 6),
+      estimatedDeliveryText: updates.estimatedDeliveryText.trim().slice(0, 140),
+    };
+    if (!user) {
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...cleaned } : o)));
+      return;
+    }
+    const path = `orders/${orderId}`;
+    try {
+      await updateDoc(doc(db, 'orders', orderId), {
+        ...cleaned,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const deleteAdminOrder = async (orderId: string) => {
+    assertAdmin();
+    if (!user) {
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      return;
+    }
+    const path = `orders/${orderId}`;
+    try {
+      await deleteDoc(doc(db, 'orders', orderId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
   const updateStorePolicy = async (policy: StorePolicy) => {
+    assertAdmin();
     setStorePolicy(policy);
     if (!user) return;
     const path = 'storeConfig/policy';
@@ -770,13 +1140,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const approveSellerRole = async (targetUid: string, approved: boolean) => {
-    if (!user) return;
+    assertAdmin();
     const target = allUsers.find((u) => u.uid === targetUid);
     if (!target) return;
+    const isTargetPrimaryAdmin = isStrictAdminEmail(target.email);
+    const baseRoles = target.roles.filter((r) => (isTargetPrimaryAdmin ? true : r !== 'ADMIN'));
     const nextRoles: Role[] = approved
-      ? Array.from(new Set<Role>([...target.roles, 'SELLER']))
-      : target.roles.filter((r) => r !== 'SELLER');
+      ? Array.from(new Set<Role>([...baseRoles, 'SELLER']))
+      : baseRoles.filter((r) => r !== 'SELLER');
     if (nextRoles.length === 0) nextRoles.push('CUSTOMER');
+
+    if (!user) {
+      setAllUsers((prev) =>
+        prev.map((u) =>
+          u.uid === targetUid ? { ...u, roles: nextRoles, sellerApproved: approved } : u
+        )
+      );
+      return;
+    }
+
     const path = `users/${targetUid}`;
     try {
       await updateDoc(doc(db, 'users', targetUid), {
@@ -786,6 +1168,153 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const updateAdminUser = async (
+    targetUid: string,
+    updates: {
+      displayName: string;
+      sellerStudioName?: string;
+      pickupPincode?: string;
+      sellerApproved: boolean;
+    }
+  ) => {
+    assertAdmin();
+    const target = allUsers.find((u) => u.uid === targetUid);
+    if (!target) return;
+
+    const isTargetPrimaryAdmin = isStrictAdminEmail(target.email);
+    const baseRoles = target.roles.filter((r) => (isTargetPrimaryAdmin ? true : r !== 'ADMIN'));
+    const nextRoles: Role[] = updates.sellerApproved
+      ? Array.from(new Set<Role>([...baseRoles, 'SELLER']))
+      : baseRoles.filter((r) => r !== 'SELLER');
+    if (nextRoles.length === 0) nextRoles.push('CUSTOMER');
+
+    const trimmedName = updates.displayName.trim().slice(0, 100);
+    const trimmedStudio = updates.sellerStudioName?.trim().slice(0, 100) || undefined;
+    const trimmedPin = updates.pickupPincode?.trim().slice(0, 6) || undefined;
+
+    if (!user) {
+      setAllUsers((prev) =>
+        prev.map((u) =>
+          u.uid === targetUid
+            ? {
+                ...u,
+                displayName: trimmedName,
+                sellerStudioName: trimmedStudio,
+                pickupPincode: trimmedPin,
+                sellerApproved: updates.sellerApproved,
+                roles: nextRoles,
+              }
+            : u
+        )
+      );
+      if (profile?.uid === targetUid) {
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: trimmedName,
+                sellerStudioName: trimmedStudio,
+                pickupPincode: trimmedPin,
+                sellerApproved: updates.sellerApproved,
+                roles: nextRoles,
+              }
+            : prev
+        );
+      }
+      return;
+    }
+
+    const path = `users/${targetUid}`;
+    try {
+      const firestorePayload: Record<string, unknown> = {
+        displayName: trimmedName,
+        roles: nextRoles,
+        sellerApproved: updates.sellerApproved,
+        updatedAt: serverTimestamp(),
+      };
+      if (trimmedStudio) firestorePayload.sellerStudioName = trimmedStudio;
+      if (trimmedPin) firestorePayload.pickupPincode = trimmedPin;
+      await updateDoc(doc(db, 'users', targetUid), firestorePayload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const deleteAdminUser = async (targetUid: string) => {
+    assertAdmin();
+    const ownUid = user?.uid || profile?.uid;
+    if (targetUid === ownUid) {
+      throw new Error('Cannot delete the primary admin account.');
+    }
+    const target = allUsers.find((u) => u.uid === targetUid);
+    if (target && isStrictAdminEmail(target.email)) {
+      throw new Error('Cannot delete the primary admin account.');
+    }
+    if (!user) {
+      setAllUsers((prev) => prev.filter((u) => u.uid !== targetUid));
+      return;
+    }
+    const path = `users/${targetUid}`;
+    try {
+      await deleteDoc(doc(db, 'users', targetUid));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  const updateAdminCorporateQuote = async (
+    quoteId: string,
+    updates: {
+      companyName: string;
+      contactName: string;
+      occasion: string;
+      quantity: number;
+      budgetPerBoxInr: number;
+      deliveryPincode: string;
+      notes: string;
+      status: CorporateQuoteRecord['status'];
+    }
+  ) => {
+    assertAdmin();
+    const cleaned = {
+      companyName: updates.companyName.trim().slice(0, 120),
+      contactName: updates.contactName.trim().slice(0, 100),
+      occasion: updates.occasion.trim().slice(0, 80),
+      quantity: updates.quantity,
+      budgetPerBoxInr: updates.budgetPerBoxInr,
+      deliveryPincode: updates.deliveryPincode.trim().slice(0, 6),
+      notes: updates.notes.trim().slice(0, 600),
+      status: updates.status,
+    };
+    if (!user) {
+      setQuotes((prev) => prev.map((q) => (q.id === quoteId ? { ...q, ...cleaned } : q)));
+      return;
+    }
+    const path = `corporateQuotes/${quoteId}`;
+    try {
+      await updateDoc(doc(db, 'corporateQuotes', quoteId), {
+        ...cleaned,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const deleteAdminCorporateQuote = async (quoteId: string) => {
+    assertAdmin();
+    if (!user) {
+      setQuotes((prev) => prev.filter((q) => q.id !== quoteId));
+      return;
+    }
+    const path = `corporateQuotes/${quoteId}`;
+    try {
+      await deleteDoc(doc(db, 'corporateQuotes', quoteId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
     }
   };
 
@@ -832,6 +1361,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         credentialUser,
         isAuthenticated,
+        isAdmin,
+        isCloudAdminSynced,
         authMethod,
         otpVerified,
         profile,
@@ -859,6 +1390,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         saveCorporateQuote,
         updateCorporateQuoteStatus,
         createSellerProduct,
+        updateAdminProduct,
+        deleteAdminProduct,
+        createAdminOrder,
+        updateAdminOrder,
+        deleteAdminOrder,
+        updateAdminUser,
+        deleteAdminUser,
+        updateAdminCorporateQuote,
+        deleteAdminCorporateQuote,
         updateStorePolicy,
         approveSellerRole,
         requestSellerOnboarding,

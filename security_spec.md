@@ -1,11 +1,11 @@
-# Handicraft — Firestore Security Specification (Phase 0 TDD)
+# Maison de Petals — Firestore Security Specification (Phase 0 TDD)
 
 ## 1. Core Data Invariants
-1. **Multi-Role Privilege Escalation Guard:** A newly created `/users/{userId}` document may NEVER grant `'ADMIN'` or `sellerApproved: true` unless the caller is the bootstrapped Admin (`roshanrdrheal@gmail.com` with `email_verified == true`) or listed in `/admins/{uid}`.
+1. **Single-Email Admin Lock & Privilege Escalation Guard:** Admin role, dashboard visibility, and Admin CRUD operations are locked exclusively to `bapureradhika6@gmail.com` (with `email_verified == true`). A newly created `/users/{userId}` document may NEVER grant `'ADMIN'` or `sellerApproved: true` for any other email, and Admin updates may NEVER grant `'ADMIN'` to another user.
 2. **PII Isolation:** `/users/{userId}` contains `email` and is strictly readable only by `request.auth.uid == userId` or `isAdmin()`.
 3. **RTO / COD Enforcement in Rules:** Any `/orders/{orderId}` write where `hasCustomizableItems == true` MUST enforce `codEligible == false` and forbid `paymentMethod == 'COD'`.
 4. **Seller Ownership Isolation:** A Seller can only create/update `/products/{productId}` where `sellerId == request.auth.uid` and their user profile has `'SELLER'` in `roles` with `sellerApproved == true`.
-5. **Terminal State Locking:** Orders in `DELIVERED` or `CANCELLED` status cannot be mutated by non-Admins.
+5. **Terminal State Locking & Admin CRUD:** Orders in `DELIVERED` or `CANCELLED` status cannot be mutated by non-Admins. Full Admin CRUD (including `update` and `delete` with ID validation) on `/products`, `/orders`, `/corporateQuotes`, and non-self `/users` is restricted solely to `isAdmin()`.
 6. **Temporal Integrity:** `createdAt` must equal `request.time` on create and remain immutable on update; `updatedAt` must equal `request.time` on create and update.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Fail with PERMISSION_DENIED)

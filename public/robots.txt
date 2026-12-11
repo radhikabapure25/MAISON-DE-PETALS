@@ -1,0 +1,40 @@
+# Maison de Petals — Robots & AI Crawler Policy (SEO / GEO / AEO)
+User-agent: *
+Allow: /
+Disallow: /api/
+
+# Explicitly welcome major search & AI answer engines for citation and discovery
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /api/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /api/
+
+Sitemap: ./sitemap.xml
+# LLM Discovery: ./llms.txt and ./llms-full.txt

@@ -21,6 +21,18 @@ git push -u origin main
 
 ---
 
+## 1B. Enable Automatic GitHub Pages Deployment
+
+The workflow `.github/workflows/pages.yml` builds and publishes the static storefront to GitHub Pages on every push to `main`:
+
+1. Go to **Settings → Pages** in your GitHub repository.
+2. Under **Build and deployment → Source**, choose **GitHub Actions**.
+3. Push to `main` (or trigger **Actions → Deploy to GitHub Pages → Run workflow**).
+4. `actions/configure-pages@v5` automatically passes your repository subpath (`/MAISON-DE-PETALS/`) as `VITE_BASE_PATH` so all 21 studio photos and SPA routes (`404.html` + `.nojekyll`) resolve with zero broken images.
+5. For Google/GitHub Firebase Sign-In on GitHub Pages, add `<your-username>.github.io` under **Firebase Console → Authentication → Settings → Authorized domains**.
+
+---
+
 ## 2. Create the `production` Environment in GitHub
 
 The deployment workflow (`.github/workflows/deploy.yml`) reads secrets exclusively from the **`production`** environment:

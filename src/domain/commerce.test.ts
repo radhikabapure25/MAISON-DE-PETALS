@@ -201,6 +201,14 @@ test('Multi-role RBAC can() enforces CUSTOMER, SELLER, and ADMIN isolation', () 
   };
   const adminUser = {
     userId: 'user-admin',
+    email: 'bapureradhika6@gmail.com',
+    roles: ['CUSTOMER' as const, 'ADMIN' as const],
+    sellerApproved: true,
+    emailVerified: true,
+  };
+  const unauthorizedAdminEmail = {
+    userId: 'user-other-admin',
+    email: 'other@example.com',
     roles: ['CUSTOMER' as const, 'ADMIN' as const],
     sellerApproved: true,
     emailVerified: true,
@@ -217,7 +225,10 @@ test('Multi-role RBAC can() enforces CUSTOMER, SELLER, and ADMIN isolation', () 
   assert.equal(can(customerOnly, 'order:read', { customerId: 'user-c2' }), false);
   assert.equal(can(customerOnly, 'product:manage', { sellerId: 'user-c1' }), false);
 
-  // Admin can govern policy & approve sellers
+  // Primary admin can govern policy, approve sellers & execute CRUD; other emails cannot
   assert.equal(can(adminUser, 'admin:policy'), true);
   assert.equal(can(adminUser, 'admin:approve_seller'), true);
+  assert.equal(can(adminUser, 'admin:crud'), true);
+  assert.equal(can(unauthorizedAdminEmail, 'admin:policy'), false);
+  assert.equal(can(unauthorizedAdminEmail, 'admin:crud'), false);
 });

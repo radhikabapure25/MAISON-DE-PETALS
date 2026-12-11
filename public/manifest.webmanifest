@@ -1,0 +1,11 @@
+{
+  "name": "Maison de Petals — The Art of Handmade",
+  "short_name": "Maison de Petals",
+  "description": "Handcrafted Indian gifts, everlasting bouquets, pastel stoneware, crochet charms, and interactive 3D custom gift boxes.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF5F0",
+  "theme_color": "#8B6D62",
+  "lang": "en-IN",
+  "categories": ["shopping", "lifestyle", "gifts"]
+}
