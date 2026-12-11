@@ -1,0 +1,15 @@
+node_modules
+dist
+server.mjs
+.git
+.github
+.env
+.env.*
+!.env.example
+.playwright-cli
+.aistudio
+public/assets/aistudio
+*.log
+*.md
+docs
+firebase-debug.log

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Rules, Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check repository secret hygiene
+        run: |
+          set -euo pipefail
+          FORBIDDEN=$(git ls-files | grep -E '(^\.env($|\.)|service-account.*\.json$|\.pem$|\.key$)' | grep -v '^\.env\.example$' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Sensitive files must not be committed to git:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          if git grep -nE '(rzp_live_[A-Za-z0-9]{10,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- ':!*.md' ':!.github/*' >/dev/null 2>&1; then
+            echo "::error::Potential live private key or Razorpay live secret detected in tracked files."
+            exit 1
+          fi
+          echo "Repository secret hygiene check passed."
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Firestore security rules lint
+        run: npm run lint:rules
+
+      - name: Run domain unit tests
+        run: npm test
+
+      - name: Build production client bundle
+        env:
+          VITE_GOOGLE_MAPS_API_KEY: ""
+        run: npm run build
+
+      - name: Verify production server bundle
+        run: npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=/tmp/maison-server-check.mjs && rm -f /tmp/maison-server-check.mjs

@@ -280,7 +280,7 @@ function MaisonDePetalsAppShell() {
             }}
             className="flex flex-col leading-none whitespace-nowrap shrink-0 group"
           >
-            <span className="font-sans text-[13px] sm:text-base font-semibold tracking-[0.2em] uppercase text-[#4A3731] dark:text-[#F9F2EC] group-hover:text-[#8B6D62] dark:group-hover:text-[#D6B8AA] transition-colors">
+            <span className="font-sans text-[11px] sm:text-base font-semibold tracking-[0.12em] sm:tracking-[0.2em] uppercase text-[#4A3731] dark:text-[#F9F2EC] group-hover:text-[#8B6D62] dark:group-hover:text-[#D6B8AA] transition-colors">
               MAISON DE PETALS
             </span>
             <span className="hidden sm:block text-[9px] tracking-[0.24em] uppercase text-[#8B6D62] dark:text-[#C4A295] mt-1">
@@ -322,7 +322,7 @@ function MaisonDePetalsAppShell() {
           </nav>
 
           {/* Zone 3: Alerts + Dark Mode + Sign In / Account + Bag */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <NotificationCenter
               products={allProducts}
               saturdayOffer={saturdayOffer}
@@ -334,7 +334,7 @@ function MaisonDePetalsAppShell() {
               onClick={() => setDarkMode((v) => !v)}
               aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               title={darkMode ? 'Light mode' : 'Dark mode'}
-              className="p-2 rounded-full border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FAF5F0] dark:bg-[#261E1B] text-[#4A3731] dark:text-[#F9F2EC] hover:bg-[#F4ECE4] dark:hover:bg-[#332824] transition-colors cursor-pointer shrink-0"
+              className="p-1.5 sm:p-2 rounded-full border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FAF5F0] dark:bg-[#261E1B] text-[#4A3731] dark:text-[#F9F2EC] hover:bg-[#F4ECE4] dark:hover:bg-[#332824] transition-colors cursor-pointer shrink-0"
             >
               {darkMode ? (
                 <Sun className="w-4 h-4 text-amber-300" />
@@ -348,7 +348,7 @@ function MaisonDePetalsAppShell() {
                 type="button"
                 onClick={() => setRoute('workspace')}
                 aria-label="Open My Account and Orders"
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 p-1.5 sm:px-3.5 sm:py-2 text-xs font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   route === 'workspace'
                     ? 'bg-[#F4ECE4] dark:bg-[#332824] border-[#8B6D62] dark:border-[#C4A295] text-[#4A3731] dark:text-[#F9F2EC]'
                     : 'bg-[#FAF5F0] dark:bg-[#261E1B] border-[#E8DDD3] dark:border-[#3D312C] text-[#4A3731] dark:text-[#F9F2EC] hover:bg-[#F4ECE4] dark:hover:bg-[#332824]'
@@ -364,19 +364,20 @@ function MaisonDePetalsAppShell() {
                 type="button"
                 onClick={openAuthModal}
                 aria-label="Sign in with Google, Password, OTP, or GitHub"
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold rounded-full border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FAF5F0] dark:bg-[#261E1B] text-[#4A3731] dark:text-[#F9F2EC] hover:bg-[#F4ECE4] dark:hover:bg-[#332824] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 p-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold rounded-full border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FAF5F0] dark:bg-[#261E1B] text-[#4A3731] dark:text-[#F9F2EC] hover:bg-[#F4ECE4] dark:hover:bg-[#332824] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <UserCircle2 className="w-4 h-4 text-[#8B6D62] dark:text-[#D6B8AA]" />
-                <span className="hidden xs:inline sm:inline">Sign In</span>
+                <span className="hidden sm:inline">Sign In</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={`Bag (${totalBagCount})`}
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <ShoppingBag className="w-4 h-4" />
+              <ShoppingBag className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Bag ({totalBagCount})</span>
             </button>
           </div>

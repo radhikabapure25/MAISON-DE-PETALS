@@ -1,0 +1,217 @@
+name: Deploy Production
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pre-deploy verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Run full verification suite
+        run: npm run check
+
+  deploy-cloud-run:
+    name: Deploy to Google Cloud Run
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Cloud Run deployment secrets
+        id: check_secrets
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_SA_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Cloud Run Deployment Skipped"
+              echo "Add \`GCP_PROJECT_ID\` and \`GCP_SA_KEY\` under **Settings -> Environments -> production -> Environment secrets** to enable automated Cloud Run deployments."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+          if ! gcloud artifacts repositories describe maison-de-petals \
+            --project="$GCP_PROJECT_ID" \
+            --location="$GCP_REGION" >/dev/null 2>&1; then
+            gcloud artifacts repositories create maison-de-petals \
+              --project="$GCP_PROJECT_ID" \
+              --location="$GCP_REGION" \
+              --repository-format=docker \
+              --description="Maison de Petals container images"
+          fi
+
+      - name: Build and push production container image
+        if: steps.check_secrets.outputs.configured == 'true'
+        id: build_image
+        env:
+          GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
+        run: |
+          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/maison-de-petals/web:${GITHUB_SHA}"
+          docker build \
+            --build-arg "VITE_GOOGLE_MAPS_API_KEY=${VITE_GOOGLE_MAPS_API_KEY}" \
+            -t "$IMAGE" \
+            .
+          docker push "$IMAGE"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy container to Cloud Run
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+          GCP_SERVICE_NAME: ${{ vars.GCP_SERVICE_NAME || 'maison-de-petals' }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          IMAGE: ${{ steps.build_image.outputs.image }}
+          APP_URL: ${{ secrets.APP_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          OTP_WEBHOOK_URL: ${{ secrets.OTP_WEBHOOK_URL }}
+          EMAIL_WEBHOOK_URL: ${{ secrets.EMAIL_WEBHOOK_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const keys = [
+              "APP_URL",
+              "GEMINI_API_KEY",
+              "GOOGLE_MAPS_API_KEY",
+              "RAZORPAY_KEY_ID",
+              "RAZORPAY_KEY_SECRET",
+              "SESSION_SECRET",
+              "OTP_WEBHOOK_URL",
+              "EMAIL_WEBHOOK_URL",
+              "OPENROUTER_API_KEY"
+            ];
+            const out = { NODE_ENV: "production" };
+            for (const key of keys) {
+              const val = (process.env[key] || "").trim();
+              if (val) out[key] = val;
+            }
+            fs.writeFileSync("/tmp/cloudrun-env.json", JSON.stringify(out, null, 2), { mode: 0o600 });
+          '
+          trap 'rm -f /tmp/cloudrun-env.json' EXIT
+          gcloud run deploy "$GCP_SERVICE_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" \
+            --image="$IMAGE" \
+            --platform=managed \
+            --allow-unauthenticated \
+            --port=3000 \
+            --min-instances=0 \
+            --max-instances=10 \
+            --env-vars-file=/tmp/cloudrun-env.json
+
+  deploy-firestore-rules:
+    name: Deploy Firestore Security Rules
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Firebase deployment credentials
+        id: check_firebase
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_SA_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Firestore Rules Deployment Skipped"
+              echo "Add \`GCP_PROJECT_ID\` and \`GCP_SA_KEY\` to the \`production\` GitHub Environment to auto-deploy \`firestore.rules\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        if: steps.check_firebase.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Node.js 22
+        if: steps.check_firebase.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy Firestore rules
+        if: steps.check_firebase.outputs.configured == 'true'
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          cat > /tmp/firebase.json << 'EOF'
+          {
+            "firestore": {
+              "rules": "firestore.rules"
+            }
+          }
+          EOF
+          npx --yes firebase-tools deploy \
+            --config /tmp/firebase.json \
+            --only firestore:rules \
+            --project "$GCP_PROJECT_ID" \
+            --non-interactive
+          rm -f /tmp/firebase.json

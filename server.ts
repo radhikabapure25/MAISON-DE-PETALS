@@ -22,6 +22,10 @@ import {
   calculateSaturdayDiscountInr,
   evaluateSaturdayOffer,
 } from './src/domain/saturdayOffers.ts';
+import {
+  evaluateProductionReadiness,
+  validateOutboundWebhookUrl,
+} from './src/domain/productionConfig.ts';
 import type {
   CartLineItem,
   MapsGroundingPlace,
@@ -37,6 +41,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
 app.use(express.json({ limit: '6mb' }));
 
 // Ephemeral fallback signing secret if SESSION_SECRET is not configured
@@ -45,10 +51,14 @@ const SESSION_SIGNING_SECRET =
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-// Security headers (iframe-compatible for AI Studio preview)
+// Security headers (iframe-compatible for AI Studio preview & Cloud Run)
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), payment=(self)');
+  if (IS_PRODUCTION) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   if (
     req.path.startsWith('/api/checkout') ||
     req.path.startsWith('/api/payments') ||
@@ -225,12 +235,13 @@ async function dispatchOtpChallenge(
     attempts: 0,
   });
 
-  const webhookUrl = process.env.OTP_WEBHOOK_URL?.trim();
-  if (webhookUrl && webhookUrl.startsWith('https://')) {
+  const webhookCheck = validateOutboundWebhookUrl(process.env.OTP_WEBHOOK_URL);
+  if (webhookCheck.valid && webhookCheck.normalizedUrl) {
     try {
-      const hookRes = await fetch(webhookUrl, {
+      const hookRes = await fetch(webhookCheck.normalizedUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           channel: type,
           recipient: identifier,
@@ -415,6 +426,16 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+app.get('/api/ready', (_req, res) => {
+  const readiness = evaluateProductionReadiness(process.env);
+  res.json({
+    status: 'ready',
+    service: 'maison-de-petals-api',
+    environment: readiness.environment,
+    integrations: readiness.integrations,
+  });
+});
+
 // Public scoped Google Maps browser key resolver (key is provisioned by AI Studio)
 app.get('/api/maps/config', (_req, res) => {
   const apiKey =
@@ -473,13 +494,14 @@ app.post('/api/notifications/subscribe', async (req, res) => {
   };
 
   // Optional live webhook dispatch if EMAIL_WEBHOOK_URL is configured (e.g. Resend/Postmark bridge)
-  const emailWebhook = process.env.EMAIL_WEBHOOK_URL?.trim();
+  const emailWebhookCheck = validateOutboundWebhookUrl(process.env.EMAIL_WEBHOOK_URL);
   let deliveryMode: 'live' | 'recorded' = 'recorded';
-  if (emailWebhook && emailWebhook.startsWith('https://')) {
+  if (emailWebhookCheck.valid && emailWebhookCheck.normalizedUrl) {
     try {
-      const hookRes = await fetch(emailWebhook, {
+      const hookRes = await fetch(emailWebhookCheck.normalizedUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           to: normalizedEmail,
           subject: emailPreview.subject,
@@ -1601,6 +1623,25 @@ app.post('/api/maps/grounding', async (req, res) => {
   }
 });
 
+// Clean JSON 404 for unknown API paths
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// Safe Express error handler (never leaks internal stack traces to clients)
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'
+      ? err.status
+      : 500;
+  if (status === 400 || status === 413) {
+    res.status(status).json({ error: 'Invalid or oversized request payload.' });
+    return;
+  }
+  console.error('Unhandled server error:', err instanceof Error ? err.message : 'Unknown error');
+  res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
+});
+
 // --- Vite Dev Middleware or Static Production Build ---
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
@@ -1612,15 +1653,50 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Maison de Petals server running on http://localhost:${PORT}`);
+  const readiness = evaluateProductionReadiness(process.env);
+  for (const warning of readiness.warnings) {
+    console.warn(`[Maison de Petals Startup] ${warning}`);
+  }
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `Maison de Petals server running on http://localhost:${PORT} (${readiness.environment})`
+    );
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}. Closing Maison de Petals server cleanly...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer();
