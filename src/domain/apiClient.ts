@@ -21,6 +21,12 @@ import {
   nearestIndiaHubForCoordinates,
   roundCoord,
 } from './addressAndMedia';
+import {
+  ARTISAN_STUDIO_LOCATIONS,
+  recommendArtisanStudiosLocally,
+  sanitizeAiRecommendation,
+  type ArtisanMapRecommendation,
+} from './artisanMapAi';
 import type {
   CartLineItem,
   DeliveryAddress,
@@ -957,6 +963,171 @@ export async function fetchLocalCraftGuide(input: {
   }
 
   return { ok: true, data: buildLocalCraftGuide(input.query, input.city) };
+}
+
+export async function fetchArtisanMapRecommendations(input: {
+  prompt: string;
+  pincode?: string;
+  maxBudgetInr?: number;
+  products?: typeof INITIAL_CATALOG;
+}): Promise<{ ok: true; data: ArtisanMapRecommendation }> {
+  const catalog = input.products && input.products.length > 0 ? input.products : INITIAL_CATALOG;
+  const backend = await callBackendJson<ArtisanMapRecommendation>('/api/artisan-map/recommend', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: input.prompt,
+      pincode: input.pincode,
+      maxBudgetInr: input.maxBudgetInr,
+    }),
+  });
+  if (backend.source === 'backend' && backend.ok) {
+    return {
+      ok: true,
+      data: sanitizeAiRecommendation(backend.data, catalog, ARTISAN_STUDIO_LOCATIONS),
+    };
+  }
+  if (backend.source === 'backend' && !backend.ok) {
+    console.error('[Artisan Map AI Fallback Triggered]', {
+      endpoint: '/api/artisan-map/recommend',
+      status: backend.status,
+      error: backend.error,
+    });
+  }
+  return {
+    ok: true,
+    data: recommendArtisanStudiosLocally(
+      input.prompt,
+      catalog,
+      ARTISAN_STUDIO_LOCATIONS,
+      input.pincode
+    ),
+  };
+}
+
+export type AdminHealthStatus = 'working' | 'sandbox' | 'fallback' | 'failing';
+
+export interface AdminHealthCheckItem {
+  id: string;
+  name: string;
+  category: 'Payments' | 'Maps & Location' | 'AI & Search' | 'Core & Data' | 'Messaging';
+  status: AdminHealthStatus;
+  summary: string;
+  detail: string;
+  latencyMs: number;
+  actionHint?: string;
+}
+
+export interface AdminSystemHealthReport {
+  checkedAt: string;
+  environment: string;
+  totalDurationMs: number;
+  overall: 'healthy' | 'degraded';
+  backendReachable: boolean;
+  counts: {
+    working: number;
+    sandboxOrFallback: number;
+    failing: number;
+  };
+  checks: AdminHealthCheckItem[];
+}
+
+export async function fetchAdminSystemHealth(
+  liveProbes: boolean = true
+): Promise<AdminSystemHealthReport> {
+  const started = Date.now();
+  // Always probe fresh on explicit health check
+  const prevCache = cachedApiAvailable;
+  cachedApiAvailable = null;
+
+  const backend = await callBackendJson<Omit<AdminSystemHealthReport, 'backendReachable'>>(
+    `/api/admin/health?live=${liveProbes ? '1' : '0'}`
+  );
+  if (backend.source === 'backend' && backend.ok) {
+    for (const check of backend.data.checks) {
+      if (check.status === 'failing') {
+        console.error('[Admin System Health · Service Failing]', check);
+      }
+    }
+    return {
+      ...backend.data,
+      backendReachable: true,
+    };
+  }
+
+  cachedApiAvailable = prevCache;
+  const latencyMs = Date.now() - started;
+  const fallbackChecks: AdminHealthCheckItem[] = [
+    {
+      id: 'backend_api',
+      name: 'Express Backend API Server',
+      category: 'Core & Data',
+      status: isKnownStaticHost() ? 'fallback' : 'failing',
+      summary: isKnownStaticHost()
+        ? 'Static Hosting Mode (Client Fallback Active)'
+        : 'Backend API Unreachable',
+      detail:
+        backend.source === 'backend'
+          ? backend.error
+          : 'Could not reach /api/admin/health; zero-billing client engines are active.',
+      latencyMs,
+      actionHint: isKnownStaticHost()
+        ? 'Expected on GitHub Pages. Deploy server.ts to Cloud Run/Node for server-side API routes.'
+        : 'Check that the Node/Express server on port 3000 is running.',
+    },
+    {
+      id: 'razorpay',
+      name: 'Razorpay Payment Gateway',
+      category: 'Payments',
+      status: 'sandbox',
+      summary: 'Client Sandbox Checkout Active',
+      detail: 'Interactive UPI/Card/NetBanking sandbox works locally while Express backend is offline.',
+      latencyMs: 1,
+    },
+    {
+      id: 'google_maps',
+      name: 'Google Maps & Geocoding',
+      category: 'Maps & Location',
+      status: 'fallback',
+      summary: 'Interactive Studio Atlas & India Hub Active',
+      detail: 'Zero-billing pan-India Studio Atlas and coordinate hub lookup remain available.',
+      latencyMs: 1,
+    },
+    {
+      id: 'gemini_ai',
+      name: 'Gemini AI Concierge & Artisan Finder',
+      category: 'AI & Search',
+      status: 'fallback',
+      summary: 'Local Catalog Curator Active',
+      detail: 'Artisan Map studio matching and Gift Helper use the built-in catalog ranker.',
+      latencyMs: 1,
+    },
+    {
+      id: 'logistics_pin',
+      name: 'Pan-India PIN & Courier Engine',
+      category: 'Maps & Location',
+      status: 'working',
+      summary: 'Local Logistics Engine Operational',
+      detail: 'All Indian PIN code zones and courier ETAs compute reliably in-browser.',
+      latencyMs: 1,
+    },
+  ];
+
+  const failing = fallbackChecks.filter((c) => c.status === 'failing').length;
+  const working = fallbackChecks.filter((c) => c.status === 'working').length;
+  return {
+    checkedAt: new Date().toISOString(),
+    environment: isKnownStaticHost() ? 'static-client' : 'offline-fallback',
+    totalDurationMs: latencyMs,
+    overall: failing > 0 ? 'degraded' : 'healthy',
+    backendReachable: false,
+    counts: {
+      working,
+      sandboxOrFallback: fallbackChecks.length - failing - working,
+      failing,
+    },
+    checks: fallbackChecks,
+  };
 }
 
 // ---------------------------------------------------------------------------

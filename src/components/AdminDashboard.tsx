@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Briefcase,
   CheckCircle2,
   Download,
@@ -7,11 +9,11 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Image as ImageIcon,
   MapPin,
   Package,
   Phone,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -20,10 +22,16 @@ import {
   Trash2,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { INITIAL_CATALOG } from '../domain/catalog';
-import { fetchPaymentGatewayStatus } from '../domain/apiClient';
+import {
+  fetchAdminSystemHealth,
+  fetchPaymentGatewayStatus,
+  type AdminHealthCheckItem,
+  type AdminSystemHealthReport,
+} from '../domain/apiClient';
 import {
   buildGoogleMapsPinUrl,
   formatFullDeliveryAddress,
@@ -33,14 +41,17 @@ import {
 } from '../domain/addressAndMedia';
 import {
   buildOrdersCsv,
+  getOrderEnrichmentMeta,
   mergeCatalogWithAdminProducts,
 } from '../domain/orderTracking';
+import { downloadOrderInvoicePdf } from '../domain/invoicePdf';
 import {
   formatInr,
   isStrictAdminEmail,
   isValidIndianPincode,
   PRIMARY_ADMIN_EMAIL,
 } from '../domain/commerce';
+import { AdminProductMediaPicker } from './AdminProductMediaPicker';
 import { FlipkartOrderDetailView } from './FlipkartOrderDetailView';
 import type {
   CorporateQuoteRecord,
@@ -57,7 +68,7 @@ interface AdminDashboardProps {
   onOpenDocs: () => void;
 }
 
-type AdminSection = 'products' | 'orders' | 'users' | 'quotes' | 'policy';
+type AdminSection = 'products' | 'orders' | 'users' | 'quotes' | 'health' | 'policy';
 
 const CATEGORIES: ProductCategory[] = [
   'Bouquets',
@@ -123,7 +134,9 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
   const [newProdSubtitle, setNewProdSubtitle] = useState('');
   const [newProdDescription, setNewProdDescription] = useState('');
   const [newProdImageUrl, setNewProdImageUrl] = useState(STUDIO_IMAGE_PRESETS[0]?.url || '');
-  const [newProdGalleryText, setNewProdGalleryText] = useState('');
+  const [newProdGalleryImages, setNewProdGalleryImages] = useState<string[]>(
+    STUDIO_IMAGE_PRESETS[0]?.url ? [STUDIO_IMAGE_PRESETS[0].url] : []
+  );
   const [newProdCategory, setNewProdCategory] = useState<ProductCategory>('Keepsakes');
   const [newProdPrice, setNewProdPrice] = useState(899);
   const [newProdVariantLabel, setNewProdVariantLabel] = useState('Standard');
@@ -145,7 +158,7 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     subtitle: string;
     description: string;
     imageUrl: string;
-    galleryImagesText: string;
+    galleryImages: string[];
     category: ProductCategory;
     priceInr: number;
     variantLabel: string;
@@ -219,6 +232,20 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     mode: 'live' | 'sandbox';
     backendReachable: boolean;
   } | null>(null);
+  const [healthReport, setHealthReport] = useState<AdminSystemHealthReport | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+
+  const runHealthChecks = useCallback(async (liveProbes: boolean = true) => {
+    setHealthLoading(true);
+    try {
+      const report = await fetchAdminSystemHealth(liveProbes);
+      setHealthReport(report);
+    } catch (err) {
+      console.error('[Admin System Health Exception]', err);
+    } finally {
+      setHealthLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     setPolicyAllowHybrid(storePolicy.allowHybridDeposit);
@@ -226,6 +253,16 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     setPolicyDepositPct(storePolicy.hybridDepositPercent);
     setPolicyFreeShipping(storePolicy.freeShippingThresholdInr);
   }, [storePolicy]);
+
+  useEffect(() => {
+    void runHealthChecks(false);
+  }, [runHealthChecks]);
+
+  useEffect(() => {
+    if (section === 'health') {
+      void runHealthChecks(true);
+    }
+  }, [section, runHealthChecks]);
 
   useEffect(() => {
     if (section !== 'policy') return;
@@ -348,7 +385,7 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
       flash('err', 'Pickup PIN must be a valid 6-digit Indian PIN code.');
       return;
     }
-    const mediaResult = sanitizeGalleryImages(newProdImageUrl, newProdGalleryText);
+    const mediaResult = sanitizeGalleryImages(newProdImageUrl, newProdGalleryImages);
     if (mediaResult.invalidEntries.length > 0) {
       flash('err', `Blocked unsafe gallery URL: ${mediaResult.invalidEntries[0]}`);
       return;
@@ -378,7 +415,8 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
       setNewProdTitle('');
       setNewProdSubtitle('');
       setNewProdDescription('');
-      setNewProdGalleryText('');
+      setNewProdImageUrl(STUDIO_IMAGE_PRESETS[0]?.url || '');
+      setNewProdGalleryImages(STUDIO_IMAGE_PRESETS[0]?.url ? [STUDIO_IMAGE_PRESETS[0].url] : []);
       setNewProdMaterial('');
       setNewProdDimensions('');
       setNewProdCare('');
@@ -396,7 +434,12 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
       subtitle: p.subtitle || '',
       description: p.description || '',
       imageUrl: p.imageUrl || '',
-      galleryImagesText: (p.galleryImages || []).join(', '),
+      galleryImages:
+        p.galleryImages && p.galleryImages.length > 0
+          ? p.galleryImages
+          : p.imageUrl
+          ? [p.imageUrl]
+          : [],
       category: p.category,
       priceInr: p.variants[0]?.priceInr ?? 799,
       variantLabel: p.variants[0]?.label || 'Standard',
@@ -433,7 +476,7 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
       flash('err', 'Pickup PIN must be a valid 6-digit Indian PIN code.');
       return;
     }
-    const mediaResult = sanitizeGalleryImages(editProdForm.imageUrl, editProdForm.galleryImagesText);
+    const mediaResult = sanitizeGalleryImages(editProdForm.imageUrl, editProdForm.galleryImages);
     if (mediaResult.invalidEntries.length > 0) {
       flash('err', `Blocked unsafe gallery URL: ${mediaResult.invalidEntries[0]}`);
       return;
@@ -710,6 +753,33 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     }
   };
 
+  const combinedHealthChecks: AdminHealthCheckItem[] = useMemo(() => {
+    const serverChecks = healthReport?.checks ?? [];
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'server';
+    const firebaseCheck: AdminHealthCheckItem = {
+      id: 'firebase_firestore',
+      name: 'Cloud Firestore & Firebase Auth',
+      category: 'Core & Data',
+      status: isCloudAdminSynced ? 'working' : 'sandbox',
+      summary: isCloudAdminSynced
+        ? 'Connected & Synced Live'
+        : 'Local Session (Google Sign-In Needed for Cloud Sync)',
+      detail: `Active host: ${currentHost}. Admin lock strictly enforced for ${PRIMARY_ADMIN_EMAIL}.`,
+      latencyMs: 1,
+      actionHint: isCloudAdminSynced
+        ? undefined
+        : `Ensure "${currentHost}" is added under Firebase Console → Auth → Settings → Authorized domains.`,
+    };
+    return [firebaseCheck, ...serverChecks];
+  }, [healthReport, isCloudAdminSynced]);
+
+  const healthSummaryCounts = useMemo(() => {
+    const working = combinedHealthChecks.filter((c) => c.status === 'working').length;
+    const failing = combinedHealthChecks.filter((c) => c.status === 'failing').length;
+    const sandboxOrFallback = combinedHealthChecks.length - working - failing;
+    return { working, sandboxOrFallback, failing };
+  }, [combinedHealthChecks]);
+
   const navItems: Array<{
     id: AdminSection;
     label: string;
@@ -720,6 +790,15 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     { id: 'orders', label: 'Orders', badge: String(orders.length), icon: ShoppingBag },
     { id: 'users', label: 'Users & Sellers', badge: String(allUsers.length), icon: Users },
     { id: 'quotes', label: 'Bulk Quotes', badge: String(quotes.length), icon: Briefcase },
+    {
+      id: 'health',
+      label: 'System Health',
+      badge:
+        healthSummaryCounts.failing > 0
+          ? `${healthSummaryCounts.failing} Issue${healthSummaryCounts.failing === 1 ? '' : 's'}`
+          : 'OK',
+      icon: Activity,
+    },
     { id: 'policy', label: 'Store Policy', icon: Settings },
   ];
 
@@ -751,6 +830,20 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSection('health')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-full border cursor-pointer ${
+              healthSummaryCounts.failing > 0
+                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            {healthSummaryCounts.failing > 0
+              ? `${healthSummaryCounts.failing} Service Failing`
+              : `${healthSummaryCounts.working} Working · ${healthSummaryCounts.sandboxOrFallback} Sandbox`}
+          </button>
           {!isCloudAdminSynced && (
             <button
               type="button"
@@ -1060,69 +1153,18 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                   </label>
                 </div>
 
-                {/* Image URL + Studio Presets + Craft Details */}
+                {/* Visual Product Photo Picker & Craft Details */}
                 <div className="md:col-span-3 pt-3 border-t border-[#E8DDD3] dark:border-[#3A2E29] space-y-3">
-                  <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                    Product Photos &amp; Craft Specifications
-                  </p>
+                  <AdminProductMediaPicker
+                    idPrefix="new-prod"
+                    primaryImageUrl={newProdImageUrl}
+                    galleryImages={newProdGalleryImages}
+                    onChange={({ primaryImageUrl, galleryImages }) => {
+                      setNewProdImageUrl(primaryImageUrl);
+                      setNewProdGalleryImages(galleryImages);
+                    }}
+                  />
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                    <div className="md:col-span-2 space-y-1.5">
-                      <label htmlFor="adm-prod-img" className="block font-medium">
-                        Primary Image URL (HTTPS or Studio Preset)
-                      </label>
-                      <div className="flex items-center gap-2.5">
-                        {newProdImageUrl && validateSafeImageUrl(newProdImageUrl).valid ? (
-                          <img
-                            src={newProdImageUrl}
-                            alt="New product preview"
-                            className="w-11 h-11 rounded-lg object-cover border border-[#E8DDD3] dark:border-[#3D312C] shrink-0"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-lg bg-[#F4ECE4] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] flex items-center justify-center shrink-0">
-                            <ImageIcon className="w-4 h-4 text-[#9B857B]" />
-                          </div>
-                        )}
-                        <input
-                          id="adm-prod-img"
-                          type="text"
-                          value={newProdImageUrl}
-                          onChange={(e) => setNewProdImageUrl(e.target.value)}
-                          placeholder="https://... or click a studio preset below"
-                          className="flex-1 px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
-                        />
-                      </div>
-                      <div className="flex gap-1.5 overflow-x-auto pb-1">
-                        {STUDIO_IMAGE_PRESETS.map((preset) => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => setNewProdImageUrl(preset.url)}
-                            title={preset.label}
-                            className={`w-9 h-9 rounded-lg overflow-hidden border shrink-0 cursor-pointer ${
-                              newProdImageUrl === preset.url
-                                ? 'border-[#8B6D62] ring-2 ring-[#8B6D62]'
-                                : 'border-[#E8DDD3] dark:border-[#3D312C] opacity-80 hover:opacity-100'
-                            }`}
-                          >
-                            <img src={preset.url} alt={preset.label} className="w-full h-full object-cover" />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <label htmlFor="adm-prod-gallery" className="block font-medium mb-1">
-                        Gallery Photo URLs (up to 5, comma-separated)
-                      </label>
-                      <textarea
-                        id="adm-prod-gallery"
-                        rows={3}
-                        value={newProdGalleryText}
-                        onChange={(e) => setNewProdGalleryText(e.target.value)}
-                        placeholder="https://..., https://..."
-                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
-                      />
-                    </div>
 
                     <div>
                       <label htmlFor="adm-prod-subtitle" className="block font-medium mb-1">
@@ -1422,79 +1464,21 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                             </label>
                           </div>
 
-                          {/* Image & Details Editor */}
-                          <div className="md:col-span-4 pt-2 border-t border-[#E8DDD3] dark:border-[#3A2E29] space-y-2.5">
+                          {/* Visual Product Photo Picker & Details Editor */}
+                          <div className="md:col-span-4 pt-2 border-t border-[#E8DDD3] dark:border-[#3A2E29] space-y-3">
+                            <AdminProductMediaPicker
+                              idPrefix={`edit-${p.id}`}
+                              primaryImageUrl={editProdForm.imageUrl}
+                              galleryImages={editProdForm.galleryImages}
+                              onChange={({ primaryImageUrl, galleryImages }) =>
+                                setEditProdForm({
+                                  ...editProdForm,
+                                  imageUrl: primaryImageUrl,
+                                  galleryImages,
+                                })
+                              }
+                            />
                             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                              <div className="md:col-span-2 space-y-1.5">
-                                <label htmlFor={`edit-img-${p.id}`} className="block font-medium">
-                                  Primary Image URL (HTTPS or Studio Preset)
-                                </label>
-                                <div className="flex items-center gap-2">
-                                  {editProdForm.imageUrl && validateSafeImageUrl(editProdForm.imageUrl).valid ? (
-                                    <img
-                                      src={editProdForm.imageUrl}
-                                      alt={editProdForm.title}
-                                      className="w-10 h-10 rounded-lg object-cover border border-[#E8DDD3] dark:border-[#3D312C] shrink-0"
-                                    />
-                                  ) : (
-                                    <div className="w-10 h-10 rounded-lg bg-[#F4ECE4] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] flex items-center justify-center shrink-0">
-                                      <ImageIcon className="w-4 h-4 text-[#9B857B]" />
-                                    </div>
-                                  )}
-                                  <input
-                                    id={`edit-img-${p.id}`}
-                                    type="text"
-                                    value={editProdForm.imageUrl}
-                                    onChange={(e) =>
-                                      setEditProdForm({ ...editProdForm, imageUrl: e.target.value })
-                                    }
-                                    placeholder="https://... or select preset below"
-                                    className="flex-1 px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
-                                  />
-                                </div>
-                                <div className="flex gap-1.5 overflow-x-auto pb-1">
-                                  {STUDIO_IMAGE_PRESETS.map((preset) => (
-                                    <button
-                                      key={preset.id}
-                                      type="button"
-                                      onClick={() =>
-                                        setEditProdForm({ ...editProdForm, imageUrl: preset.url })
-                                      }
-                                      title={preset.label}
-                                      className={`w-8 h-8 rounded-md overflow-hidden border shrink-0 cursor-pointer ${
-                                        editProdForm.imageUrl === preset.url
-                                          ? 'border-[#8B6D62] ring-2 ring-[#8B6D62]'
-                                          : 'border-[#E8DDD3] dark:border-[#3D312C] opacity-80 hover:opacity-100'
-                                      }`}
-                                    >
-                                      <img
-                                        src={preset.url}
-                                        alt={preset.label}
-                                        className="w-full h-full object-cover"
-                                      />
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              <div className="md:col-span-2">
-                                <label htmlFor={`edit-gal-${p.id}`} className="block font-medium mb-1">
-                                  Extra Gallery Image URLs (comma-separated, up to 5)
-                                </label>
-                                <textarea
-                                  id={`edit-gal-${p.id}`}
-                                  rows={2}
-                                  value={editProdForm.galleryImagesText}
-                                  onChange={(e) =>
-                                    setEditProdForm({
-                                      ...editProdForm,
-                                      galleryImagesText: e.target.value,
-                                    })
-                                  }
-                                  placeholder="https://..., https://..."
-                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
-                                />
-                              </div>
 
                               <div className="md:col-span-2">
                                 <label htmlFor={`edit-sub-${p.id}`} className="block font-medium mb-1">
@@ -2179,6 +2163,26 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                             <Eye className="w-3.5 h-3.5" />
                             View Details
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                const filename = downloadOrderInvoicePdf(
+                                  order,
+                                  getOrderEnrichmentMeta(order.orderNumber)
+                                );
+                                flash('ok', `Downloaded PDF invoice (${filename}).`);
+                              } catch (err) {
+                                console.error('[Admin PDF Invoice Error]', err);
+                                flash('err', 'Could not generate PDF invoice.');
+                              }
+                            }}
+                            aria-label={`Download PDF invoice for order ${order.orderNumber}`}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-[#8B6D62] text-[#8B6D62] dark:text-[#E5C9BC] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            PDF Invoice
+                          </button>
                           <select
                             aria-label={`Status for order ${order.orderNumber}`}
                             value={order.status}
@@ -2748,6 +2752,129 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         </section>
       )}
 
+
+      {/* ==================== 5. LIVE SYSTEM HEALTH MONITOR ==================== */}
+      {section === 'health' && (
+        <section className="space-y-5" aria-label="Live System Health Diagnostics">
+          <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                  Live Infrastructure &amp; Integration Health Checks
+                </h3>
+                <p className="text-xs text-[#786259] dark:text-[#C9B7AE] mt-1">
+                  Real-time connectivity checks for Payment Gateway (Razorpay), Google Maps &amp;
+                  Geocoding, Gemini AI, Cloud Firestore, Logistics PIN Engine, and Webhooks. All
+                  failures also log diagnostics to your browser &amp; server console.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={healthLoading}
+                onClick={() => void runHealthChecks(true)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] disabled:opacity-60 shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
+                {healthLoading ? 'Probing Live APIs…' : 'Re-run All Live Checks'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800">
+                <p className="text-emerald-800 dark:text-emerald-300 font-medium">Working Live</p>
+                <p className="font-mono text-2xl font-semibold text-emerald-900 dark:text-emerald-200 mt-0.5">
+                  {healthSummaryCounts.working}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800">
+                <p className="text-amber-800 dark:text-amber-300 font-medium">Sandbox / Fallback</p>
+                <p className="font-mono text-2xl font-semibold text-amber-900 dark:text-amber-200 mt-0.5">
+                  {healthSummaryCounts.sandboxOrFallback}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800">
+                <p className="text-rose-800 dark:text-rose-300 font-medium">Failing / Action Needed</p>
+                <p className="font-mono text-2xl font-semibold text-rose-900 dark:text-rose-200 mt-0.5">
+                  {healthSummaryCounts.failing}
+                </p>
+              </div>
+            </div>
+
+            {healthReport && (
+              <p className="text-[11px] font-mono text-[#786259] dark:text-[#C9B7AE]">
+                Last checked: {new Date(healthReport.checkedAt).toLocaleTimeString()} · Total probe
+                time: {healthReport.totalDurationMs}ms · Env: {healthReport.environment}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {combinedHealthChecks.map((item) => {
+              const isWorking = item.status === 'working';
+              const isFailing = item.status === 'failing';
+              return (
+                <div
+                  key={item.id}
+                  className={`rounded-2xl border p-5 space-y-2.5 bg-[#FFFDFB] dark:bg-[#211A17] ${
+                    isFailing
+                      ? 'border-rose-300 dark:border-rose-800'
+                      : isWorking
+                      ? 'border-emerald-200 dark:border-emerald-900'
+                      : 'border-amber-200 dark:border-amber-900'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8B6D62] dark:text-[#D6B8AA]">
+                        {item.category}
+                      </span>
+                      <h4 className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                        {item.name}
+                      </h4>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[10.5px] font-semibold uppercase rounded-full shrink-0 ${
+                        isFailing
+                          ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
+                          : isWorking
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                          : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {isFailing ? (
+                        <XCircle className="w-3 h-3" />
+                      ) : isWorking ? (
+                        <CheckCircle2 className="w-3 h-3" />
+                      ) : (
+                        <AlertTriangle className="w-3 h-3" />
+                      )}
+                      {item.status}
+                    </span>
+                  </div>
+
+                  <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F1E6DF]">
+                    {item.summary}
+                  </p>
+                  <p className="text-xs text-[#786259] dark:text-[#C9B7AE] leading-relaxed">
+                    {item.detail}
+                  </p>
+
+                  {item.actionHint && (
+                    <div className="p-2.5 rounded-xl bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] text-[11px] text-[#5E4942] dark:text-[#DFCFC6]">
+                      <strong>Next step:</strong> {item.actionHint}
+                    </div>
+                  )}
+
+                  <div className="pt-1 flex items-center justify-between text-[10.5px] font-mono text-[#9B857B]">
+                    <span>Check ID: {item.id}</span>
+                    <span>Latency: {item.latencyMs}ms</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* ==================== 6. STORE POLICY ==================== */}
       {section === 'policy' && (

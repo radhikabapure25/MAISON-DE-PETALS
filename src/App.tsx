@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Moon, Shield, ShoppingBag, Sun, UserCircle2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Moon, Shield, ShoppingBag, Sun, UserCircle2, X } from 'lucide-react';
 import { INITIAL_CATALOG } from './domain/catalog';
-import { computeCompositeCartKey } from './domain/commerce';
+import { computeCompositeCartKey, formatInr } from './domain/commerce';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BoutiqueStorefront } from './components/BoutiqueStorefront';
@@ -71,6 +71,7 @@ function MaisonDePetalsAppShell() {
     isAdmin,
     profile,
     sellerProducts,
+    storePolicy,
     openAuthModal,
     clearAuthError,
     setActiveWorkspaceRole,
@@ -138,6 +139,14 @@ function MaisonDePetalsAppShell() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [conciergeOpen, setConciergeOpen] = useState(false);
+  const [bagToast, setBagToast] = useState<{
+    title: string;
+    imageUrl: string;
+    addedCount: number;
+    bagCount: number;
+    subtotalInr: number;
+  } | null>(null);
+  const bagToastTimerRef = useRef<number | null>(null);
   const [cartItems, setCartItems] = useState<CartLineItem[]>(() => {
     try {
       const saved =
@@ -210,21 +219,53 @@ function MaisonDePetalsAppShell() {
     setCartOpen(false);
   }, [route]);
 
-  const upsertCartItems = (incoming: CartLineItem[]) => {
-    setCartItems((prev) => {
-      const next = [...prev];
-      for (const item of incoming) {
-        const idx = next.findIndex((x) => x.compositeKey === item.compositeKey);
-        if (idx >= 0) {
-          next[idx] = { ...next[idx], quantity: next[idx].quantity + item.quantity };
-        } else {
-          next.push(item);
-        }
+  useEffect(() => {
+    return () => {
+      if (bagToastTimerRef.current) {
+        window.clearTimeout(bagToastTimerRef.current);
       }
-      return next;
-    });
+    };
+  }, []);
+
+  const upsertCartItems = (incoming: CartLineItem[]) => {
+    if (incoming.length === 0) return;
+    const nextCart = [...cartItems];
+    for (const item of incoming) {
+      const idx = nextCart.findIndex((x) => x.compositeKey === item.compositeKey);
+      if (idx >= 0) {
+        nextCart[idx] = { ...nextCart[idx], quantity: nextCart[idx].quantity + item.quantity };
+      } else {
+        nextCart.push(item);
+      }
+    }
+    setCartItems(nextCart);
     setSelectedProduct(null);
-    setCartOpen(true);
+
+    // Keep shopping uninterrupted: never force-open CartDrawer on Add to Bag.
+    // Show a compact non-blocking floating confirmation toast instead.
+    if (!cartOpen) {
+      const addedCount = incoming.reduce((sum, item) => sum + item.quantity, 0);
+      const bagCount = nextCart.reduce((sum, item) => sum + item.quantity, 0);
+      const subtotalInr = nextCart.reduce((sum, item) => sum + item.unitPriceInr * item.quantity, 0);
+      const leadTitle =
+        incoming.length > 1
+          ? `${incoming[0].giftBoxName || incoming[0].title} (+${incoming.length - 1} more)`
+          : incoming[0].title;
+
+      setBagToast({
+        title: leadTitle,
+        imageUrl: incoming[0].imageUrl,
+        addedCount,
+        bagCount,
+        subtotalInr,
+      });
+      if (bagToastTimerRef.current) {
+        window.clearTimeout(bagToastTimerRef.current);
+      }
+      bagToastTimerRef.current = window.setTimeout(() => {
+        setBagToast(null);
+      }, 6000);
+    }
   };
 
   const handleQuickAdd = (product: Product) => {
@@ -726,6 +767,58 @@ function MaisonDePetalsAppShell() {
         onOpenWorkspace={() => setRoute('workspace')}
         saturdayOffer={saturdayOffer}
       />
+
+      {/* Non-Blocking Added-to-Bag Floating Toast (lets shoppers keep browsing freely) */}
+      {bagToast && !cartOpen && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="Added item to bag notification"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-lg bg-[#FFFDFB] dark:bg-[#211A17] border border-[#D8C5B8] dark:border-[#4A3A33] shadow-2xl rounded-2xl p-3.5 sm:p-4 flex items-center gap-3.5"
+        >
+          <img
+            src={bagToast.imageUrl}
+            alt={bagToast.title}
+            className="w-12 h-12 rounded-xl object-cover bg-[#F4ECE4] dark:bg-[#2E2420] border border-[#E8DDD3] dark:border-[#3D312C] shrink-0"
+          />
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              Added {bagToast.addedCount > 1 ? `${bagToast.addedCount} items` : 'to your bag'}
+            </p>
+            <p className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC] truncate">
+              {bagToast.title}
+            </p>
+            <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
+              {bagToast.subtotalInr >= storePolicy.freeShippingThresholdInr
+                ? 'Free pan-India shipping unlocked!'
+                : `Add ${formatInr(
+                    Math.max(0, storePolicy.freeShippingThresholdInr - bagToast.subtotalInr)
+                  )} more for FREE shipping`}
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBagToast(null)}
+              className="px-3 py-1.5 text-[11px] font-medium border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FAF5F0] dark:bg-[#2B221E] text-[#4A3731] dark:text-[#F9F2EC] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#3A2E29] cursor-pointer whitespace-nowrap"
+            >
+              Keep Shopping
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBagToast(null);
+                setCartOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 text-[11px] font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer whitespace-nowrap"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              View Bag ({bagToast.bagCount})
+            </button>
+          </div>
+        </div>
+      )}
 
       <GeminiConciergeDrawer
         cartSummary={cartSummary}

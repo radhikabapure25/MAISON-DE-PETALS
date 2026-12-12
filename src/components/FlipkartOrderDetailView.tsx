@@ -16,8 +16,8 @@ import {
 import { formatInr } from '../domain/commerce';
 import {
   buildGoogleMapsPinUrl,
-  formatFullDeliveryAddress,
 } from '../domain/addressAndMedia';
+import { downloadOrderInvoicePdf } from '../domain/invoicePdf';
 import {
   buildOrderTrackingSteps,
   getOrderEnrichmentMeta,
@@ -89,76 +89,12 @@ export function FlipkartOrderDetailView({
 
   const handleDownloadInvoice = () => {
     try {
-      const lines = [
-        '============================================================',
-        '                MAISON DE PETALS — TAX INVOICE              ',
-        '               The Art of Handmade · Pan-India              ',
-        '============================================================',
-        `Order Number   : ${order.orderNumber}`,
-        `Order Date     : ${order.createdAtLabel}`,
-        `Order Status   : ${order.status}`,
-        `Recipient      : ${deliveryAddr?.recipientName || order.customerName}`,
-        ...(deliveryAddr
-          ? [
-              `Phone          : +91 ${deliveryAddr.phone}${
-                deliveryAddr.alternatePhone ? ` (Alt: +91 ${deliveryAddr.alternatePhone})` : ''
-              }`,
-              `Address Type   : ${deliveryAddr.addressType}`,
-              `Doorstep Addr  : ${formatFullDeliveryAddress(deliveryAddr)}`,
-              `Landmark       : ${deliveryAddr.landmark}`,
-              ...(deliveryAddr.deliveryInstructions
-                ? [`Delivery Note  : ${deliveryAddr.deliveryInstructions}`]
-                : []),
-              `Map Pin Coords : ${deliveryAddr.lat.toFixed(6)}, ${deliveryAddr.lng.toFixed(6)} (${deliveryAddr.pinSource})`,
-              ...(mapPinUrl ? [`Map Pin Link   : ${mapPinUrl}`] : []),
-            ]
-          : [
-              `Delivery PIN   : ${order.destPincode}${
-                meta?.destCityState ? ` (${meta.destCityState})` : ''
-              }`,
-            ]),
-        `Courier Partner: ${meta?.courierName || 'Shiprocket Air (Blue Dart / Delhivery)'}`,
-        `Delivery ETA   : ${order.estimatedDeliveryText}`,
-        '------------------------------------------------------------',
-        'ORDERED ITEMS',
-        '------------------------------------------------------------',
-        ...(meta?.itemsSnapshot && meta.itemsSnapshot.length > 0
-          ? meta.itemsSnapshot.map(
-              (item, i) =>
-                `${i + 1}. ${item.title} (${item.variantLabel}) x${item.quantity} — ${formatInr(
-                  item.unitPriceInr * item.quantity
-                )}${item.personalizationNote ? `\n   Personalization: ${item.personalizationNote}` : ''}`
-            )
-          : [`1. ${order.itemSummary} (${order.itemCount} item(s))`]),
-        '------------------------------------------------------------',
-        'PAYMENT SUMMARY (All Indian GST Included)',
-        '------------------------------------------------------------',
-        `Items Subtotal : ${formatInr(itemSubtotal)}`,
-        ...(saturdayDiscount > 0 ? [`Saturday Offer : -${formatInr(saturdayDiscount)}`] : []),
-        `Delivery Fee   : ${shippingFee === 0 ? 'FREE' : formatInr(shippingFee)}`,
-        `Order Total    : ${formatInr(order.totalInr)}`,
-        `Upfront Paid   : ${formatInr(order.upfrontPaidInr)}`,
-        `COD Balance    : ${formatInr(order.codBalanceInr)}`,
-        `Payment Method : ${meta?.paymentRailLabel || formatPaymentMethodLabel(order.paymentMethod)}`,
-        ...(meta?.paymentRef ? [`Payment Ref ID : ${meta.paymentRef}`] : []),
-        '============================================================',
-        'Thank you for supporting independent Indian craft studios.',
-      ];
-
-      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `MaisonDePetals-Invoice-${order.orderNumber}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      setInvoiceNotice(`Invoice downloaded (${order.orderNumber}).`);
-      window.setTimeout(() => setInvoiceNotice(null), 3000);
+      const filename = downloadOrderInvoicePdf(order, meta);
+      setInvoiceNotice(`PDF tax invoice downloaded (${filename}).`);
+      window.setTimeout(() => setInvoiceNotice(null), 3500);
     } catch (err) {
-      console.error('[Order Invoice Error]', err);
-      setInvoiceNotice('Could not download invoice in this browser.');
+      console.error('[Order PDF Invoice Error]', err);
+      setInvoiceNotice('Could not generate PDF invoice in this browser.');
     }
   };
 
@@ -222,7 +158,7 @@ export function FlipkartOrderDetailView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-[#8B6D62] text-[#8B6D62] dark:text-[#E5C9BC] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Download Invoice
+            Download PDF Invoice
           </button>
         </div>
       </div>

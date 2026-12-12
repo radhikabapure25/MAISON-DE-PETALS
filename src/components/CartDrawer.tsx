@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   CreditCard,
+  Download,
   ExternalLink,
   MapPin,
   Minus,
@@ -41,7 +42,8 @@ import {
   calculateSaturdayDiscountInr,
   type SaturdayOfferStatus,
 } from '../domain/saturdayOffers';
-import { saveOrderEnrichmentMeta } from '../domain/orderTracking';
+import { getOrderEnrichmentMeta, saveOrderEnrichmentMeta } from '../domain/orderTracking';
+import { downloadOrderInvoicePdf } from '../domain/invoicePdf';
 import { AddressPinPicker } from './AddressPinPicker';
 import { PincodeChecker } from './PincodeChecker';
 import { PaymentGatewayModal, type GatewaySessionData } from './PaymentGatewayModal';
@@ -836,7 +838,24 @@ export function CartDrawer({
                     </p>
                   )}
                 </div>
-                <div className="flex items-center gap-3 pt-2">
+                <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        downloadOrderInvoicePdf(
+                          confirmedOrder,
+                          getOrderEnrichmentMeta(confirmedOrder.orderNumber)
+                        );
+                      } catch (err) {
+                        console.error('[Confirmed Order PDF Invoice Error]', err);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#4A3731] dark:bg-[#D6B8AA] text-white dark:text-[#1C1614] rounded-full hover:opacity-90 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download PDF Invoice
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

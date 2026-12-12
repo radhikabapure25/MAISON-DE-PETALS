@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { z } from 'zod';
 import {
   evaluateCartFulfillmentAndCod,
@@ -33,6 +33,11 @@ import {
   nearestIndiaHubForCoordinates,
   roundCoord,
 } from './src/domain/addressAndMedia.ts';
+import {
+  ARTISAN_STUDIO_LOCATIONS,
+  recommendArtisanStudiosLocally,
+  sanitizeAiRecommendation,
+} from './src/domain/artisanMapAi.ts';
 import type {
   CartLineItem,
   MapsGroundingPlace,
@@ -72,7 +77,9 @@ app.use((req, res, next) => {
     req.path.startsWith('/api/auth') ||
     req.path.startsWith('/api/uploads') ||
     req.path.startsWith('/api/chat') ||
-    req.path.startsWith('/api/maps/reverse-geocode')
+    req.path.startsWith('/api/maps/reverse-geocode') ||
+    req.path.startsWith('/api/artisan-map') ||
+    req.path.startsWith('/api/admin')
   ) {
     res.setHeader('Cache-Control', 'private, no-store');
   }
@@ -1855,6 +1862,475 @@ app.post('/api/maps/reverse-geocode', async (req, res) => {
     state: hubFallback.state,
     pincode: hubFallback.defaultPincode,
     landmarkHint: `Near ${hubFallback.locality}`,
+  });
+});
+
+// --- AI Artisan Map Studio & Gift Recommender (/api/artisan-map/recommend) ---
+const ArtisanMapRecommendSchema = z.object({
+  prompt: z.string().trim().min(2).max(260),
+  pincode: z.string().trim().max(6).optional(),
+  maxBudgetInr: z.number().int().min(100).max(500000).optional(),
+});
+
+app.post('/api/artisan-map/recommend', async (req, res) => {
+  const ip = req.ip || 'local';
+  if (!checkRateLimit(`artisan-ai:${ip}`, 20, 10 * 60_000)) {
+    res.status(429).json({ error: 'Too many AI studio searches. Please pause for a minute.' });
+    return;
+  }
+
+  const parsed = ArtisanMapRecommendSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please describe the gift, budget, or occasion you are looking for.' });
+    return;
+  }
+
+  const { prompt, pincode, maxBudgetInr } = parsed.data;
+  const effectivePrompt =
+    maxBudgetInr && !/\d{3,}/.test(prompt) ? `${prompt} under ₹${maxBudgetInr}` : prompt;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    console.log('[Server API Diagnostic · Artisan Map AI]', {
+      endpoint: '/api/artisan-map/recommend',
+      geminiConfigured: false,
+      action: 'Returning deterministic all-India studio ranker',
+    });
+    res.json(
+      recommendArtisanStudiosLocally(effectivePrompt, INITIAL_CATALOG, ARTISAN_STUDIO_LOCATIONS, pincode)
+    );
+    return;
+  }
+
+  const studioDirectory = ARTISAN_STUDIO_LOCATIONS.map(
+    (s) =>
+      `${s.id} | ${s.studioName} | ${s.city}, ${s.state} (PIN ${s.pickupPincode}) | Specialty: ${s.highlight}`
+  ).join('\n');
+
+  const catalogDirectory = INITIAL_CATALOG.map(
+    (p) =>
+      `${p.id} | ${p.title} | ₹${p.variants[0]?.priceInr ?? 0} | ${p.category} | ${
+        p.fulfillmentType === 'READY_TO_SHIP' ? 'Ready-to-Ship (1d, COD ok)' : `Made-to-Order (${p.craftingLeadDays}d)`
+      } | Studio: ${p.sellerName} (PIN ${p.pickupPincode})`
+  ).join('\n');
+
+  const userQuery = `Shopper request: "${effectivePrompt}"${
+    pincode && isValidIndianPincode(pincode) ? ` | Delivering to Indian PIN: ${pincode}` : ''
+  }
+
+PARTNER STUDIOS (evaluate all 5 equally; NEVER default to Jaipur unless Jaipur genuinely fits):
+${studioDirectory}
+
+CATALOG PRODUCTS:
+${catalogDirectory}
+
+Return concise JSON selecting the 1 to 3 best-matching studio IDs, 2 to 6 best-matching product IDs, a warm 1-line headline, a 2-sentence curator explanation, a practical shipping tip, and 3 clickable follow-up gift ideas the shopper might not have thought of.`;
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: userQuery,
+      config: {
+        systemInstruction:
+          'You are the Maison de Petals Pan-India Craft Curator. Match shoppers objectively across all 5 Indian partner studios (Jaipur, Kochi, Bengaluru, Udaipur, Pune) strictly using the provided studio IDs and product IDs. Respect budget limits and Ready-to-Ship/COD requests.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            headline: { type: Type.STRING },
+            curatorNote: { type: Type.STRING },
+            matchedStudioIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+            matchedProductIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+            suggestedIdeas: { type: Type.ARRAY, items: { type: Type.STRING } },
+            budgetDetectedInr: { type: Type.INTEGER, nullable: true },
+            shippingTip: { type: Type.STRING },
+          },
+          required: ['headline', 'curatorNote', 'matchedStudioIds', 'matchedProductIds', 'suggestedIdeas'],
+        },
+      },
+    });
+
+    const rawText = response.text?.trim();
+    if (rawText) {
+      const parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+      const sanitized = sanitizeAiRecommendation(
+        {
+          ...parsedJson,
+          source: 'gemini',
+          modelUsed: 'gemini-4-hydrogen',
+        },
+        INITIAL_CATALOG,
+        ARTISAN_STUDIO_LOCATIONS
+      );
+      res.json(sanitized);
+      return;
+    }
+  } catch (err) {
+    console.error('[Server API Error · Artisan Map Gemini Recommend]', {
+      endpoint: '/api/artisan-map/recommend',
+      message: err instanceof Error ? err.message : String(err),
+      action: 'Falling back to deterministic all-India studio ranker',
+    });
+  }
+
+  res.json(
+    recommendArtisanStudiosLocally(effectivePrompt, INITIAL_CATALOG, ARTISAN_STUDIO_LOCATIONS, pincode)
+  );
+});
+
+// --- Admin Live System Health Diagnostics (/api/admin/health) ---
+type ServiceHealthStatus = 'working' | 'sandbox' | 'fallback' | 'failing';
+
+interface ServiceHealthCheck {
+  id: string;
+  name: string;
+  category: 'Payments' | 'Maps & Location' | 'AI & Search' | 'Core & Data' | 'Messaging';
+  status: ServiceHealthStatus;
+  summary: string;
+  detail: string;
+  latencyMs: number;
+  actionHint?: string;
+}
+
+app.get('/api/admin/health', async (req, res) => {
+  const ip = req.ip || 'local';
+  if (!checkRateLimit(`admin-health:${ip}`, 15, 5 * 60_000)) {
+    res.status(429).json({ error: 'Health check rate limit reached. Please wait a minute.' });
+    return;
+  }
+
+  const runLiveProbes = String(req.query.live || '1') !== '0';
+  const startedAll = Date.now();
+  const checks: ServiceHealthCheck[] = [];
+
+  // 1. Express Backend API Server
+  checks.push({
+    id: 'backend_api',
+    name: 'Express Backend API Server',
+    category: 'Core & Data',
+    status: 'working',
+    summary: `Online · Uptime ${Math.round(process.uptime())}s`,
+    detail: `Serving /api/* routes (${IS_PRODUCTION ? 'production' : 'development'} mode). ETA cache entries: ${etaCache.size}.`,
+    latencyMs: 1,
+  });
+
+  // 2. Payment Gateway (Razorpay)
+  const rzpStart = Date.now();
+  const rzpKeyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+  const rzpKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+  if (!rzpKeyId && !rzpKeySecret) {
+    checks.push({
+      id: 'razorpay',
+      name: 'Razorpay Payment Gateway',
+      category: 'Payments',
+      status: 'sandbox',
+      summary: 'Sandbox Checkout Active (No live keys set)',
+      detail: 'GPay, PhonePe, Paytm, Cards & NetBanking work in interactive sandbox mode without billing.',
+      latencyMs: Date.now() - rzpStart,
+      actionHint: 'Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in server environment variables to enable live INR capture.',
+    });
+  } else if (!rzpKeyId || !rzpKeySecret) {
+    const partialErr = !rzpKeyId ? 'RAZORPAY_KEY_ID is missing' : 'RAZORPAY_KEY_SECRET is missing';
+    console.error('[Server Health Check Failure · Razorpay]', { reason: partialErr });
+    checks.push({
+      id: 'razorpay',
+      name: 'Razorpay Payment Gateway',
+      category: 'Payments',
+      status: 'failing',
+      summary: 'Incomplete Razorpay Credentials',
+      detail: `${partialErr}. Live Razorpay checkout cannot initialize until both keys are set.`,
+      latencyMs: Date.now() - rzpStart,
+      actionHint: 'Configure both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET together.',
+    });
+  } else if (runLiveProbes) {
+    try {
+      const authHeader = Buffer.from(`${rzpKeyId}:${rzpKeySecret}`).toString('base64');
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+        method: 'GET',
+        headers: { Authorization: `Basic ${authHeader}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      const latencyMs = Date.now() - rzpStart;
+      if (rzpRes.ok) {
+        checks.push({
+          id: 'razorpay',
+          name: 'Razorpay Payment Gateway',
+          category: 'Payments',
+          status: 'working',
+          summary: `Live Keys Verified (${rzpKeyId.startsWith('rzp_live_') ? 'Live' : 'Test'} Mode)`,
+          detail: 'Authenticated successfully with Razorpay Orders API (HMAC SHA-256 verification active).',
+          latencyMs,
+        });
+      } else {
+        const errBody = (await rzpRes.json().catch(() => ({}))) as {
+          error?: { description?: string; code?: string };
+        };
+        const msg = errBody?.error?.description || `HTTP ${rzpRes.status} from Razorpay API`;
+        console.error('[Server Health Check Failure · Razorpay]', { status: rzpRes.status, msg });
+        checks.push({
+          id: 'razorpay',
+          name: 'Razorpay Payment Gateway',
+          category: 'Payments',
+          status: 'failing',
+          summary: `Authentication Failed (HTTP ${rzpRes.status})`,
+          detail: msg,
+          latencyMs,
+          actionHint: 'Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Razorpay Dashboard → API Keys.',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Server Health Check Failure · Razorpay Network]', { msg });
+      checks.push({
+        id: 'razorpay',
+        name: 'Razorpay Payment Gateway',
+        category: 'Payments',
+        status: 'failing',
+        summary: 'Razorpay API Unreachable',
+        detail: msg,
+        latencyMs: Date.now() - rzpStart,
+        actionHint: 'Check outbound HTTPS access to api.razorpay.com.',
+      });
+    }
+  } else {
+    checks.push({
+      id: 'razorpay',
+      name: 'Razorpay Payment Gateway',
+      category: 'Payments',
+      status: 'working',
+      summary: 'Live Credentials Configured',
+      detail: 'RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are present.',
+      latencyMs: Date.now() - rzpStart,
+    });
+  }
+
+  // 3. Google Maps Platform (JS Key + Geocoding API)
+  const mapsStart = Date.now();
+  const mapsKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  if (!mapsKey || mapsKey === 'YOUR_GOOGLE_MAPS_API_KEY') {
+    checks.push({
+      id: 'google_maps',
+      name: 'Google Maps & Geocoding',
+      category: 'Maps & Location',
+      status: 'fallback',
+      summary: 'Zero-Billing Studio Atlas Active (No Maps key set)',
+      detail: 'Interactive Studio Atlas & India Hub doorstep pinning are active without Google Maps billing.',
+      latencyMs: Date.now() - mapsStart,
+      actionHint: 'Set GOOGLE_MAPS_API_KEY (with Maps JS, Places New & Geocoding enabled) for live satellite & street lookup.',
+    });
+  } else if (runLiveProbes) {
+    try {
+      const probeUrl = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+      probeUrl.searchParams.set('latlng', '12.9716,77.5946');
+      probeUrl.searchParams.set('region', 'in');
+      probeUrl.searchParams.set('key', mapsKey);
+      const gRes = await fetch(probeUrl.toString(), { signal: AbortSignal.timeout(5000) });
+      const gData = (await gRes.json().catch(() => ({}))) as {
+        status?: string;
+        error_message?: string;
+      };
+      const latencyMs = Date.now() - mapsStart;
+      if (gRes.ok && gData.status === 'OK') {
+        checks.push({
+          id: 'google_maps',
+          name: 'Google Maps & Geocoding',
+          category: 'Maps & Location',
+          status: 'working',
+          summary: 'Live Maps & Geocoding Verified',
+          detail: 'Geocoding API returned OK for Indian coordinates. Doorstep map pin auto-fill is active.',
+          latencyMs,
+        });
+      } else {
+        const errText = gData.error_message || `Status: ${gData.status || gRes.status}`;
+        console.error('[Server Health Check Failure · Google Maps]', {
+          status: gData.status,
+          httpStatus: gRes.status,
+          errText,
+        });
+        checks.push({
+          id: 'google_maps',
+          name: 'Google Maps & Geocoding',
+          category: 'Maps & Location',
+          status: 'failing',
+          summary: `Geocoding API Error (${gData.status || gRes.status})`,
+          detail: errText,
+          latencyMs,
+          actionHint:
+            'Enable Geocoding API & Maps JavaScript API in Google Cloud Console, check billing, or remove referrer restriction for server-side Geocoding.',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Server Health Check Failure · Google Maps Network]', { msg });
+      checks.push({
+        id: 'google_maps',
+        name: 'Google Maps & Geocoding',
+        category: 'Maps & Location',
+        status: 'failing',
+        summary: 'Google Maps Probe Timeout',
+        detail: msg,
+        latencyMs: Date.now() - mapsStart,
+      });
+    }
+  } else {
+    checks.push({
+      id: 'google_maps',
+      name: 'Google Maps & Geocoding',
+      category: 'Maps & Location',
+      status: 'working',
+      summary: 'Maps API Key Configured',
+      detail: 'GOOGLE_MAPS_API_KEY is present in server environment.',
+      latencyMs: Date.now() - mapsStart,
+    });
+  }
+
+  // 4. Gemini AI (Artisan Map Recommendations + Concierge)
+  const geminiStart = Date.now();
+  const ai = getGeminiClient();
+  if (!ai) {
+    checks.push({
+      id: 'gemini_ai',
+      name: 'Gemini AI Concierge & Artisan Finder',
+      category: 'AI & Search',
+      status: 'fallback',
+      summary: 'Smart Local Curator Fallback (GEMINI_API_KEY unset)',
+      detail: 'Artisan Map AI filtering & Gift Helper run cleanly on our deterministic catalog ranker.',
+      latencyMs: Date.now() - geminiStart,
+      actionHint: 'Set GEMINI_API_KEY in server secrets to enable live Gemini recommendations.',
+    });
+  } else if (runLiveProbes) {
+    try {
+      const probeRes = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: 'Reply with OK',
+      });
+      const latencyMs = Date.now() - geminiStart;
+      if (probeRes?.text) {
+        checks.push({
+          id: 'gemini_ai',
+          name: 'Gemini AI Concierge & Artisan Finder',
+          category: 'AI & Search',
+          status: 'working',
+          summary: 'Gemini 4 Live & Responding',
+          detail: 'Live structured AI Artisan Map recommendations and Gift Concierge are operational.',
+          latencyMs,
+        });
+      } else {
+        throw new Error('Empty response returned from Gemini API');
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      let cleanMsg = rawMsg;
+      try {
+        const maybeJson = JSON.parse(rawMsg) as { error?: { message?: string; status?: string; code?: number } };
+        if (maybeJson?.error?.message) {
+          cleanMsg = `${maybeJson.error.code ? `HTTP ${maybeJson.error.code} · ` : ''}${maybeJson.error.message}`;
+        }
+      } catch {
+        // Keep raw message if not JSON
+      }
+      console.error('[Server Health Check Failure · Gemini AI]', { msg: cleanMsg });
+      checks.push({
+        id: 'gemini_ai',
+        name: 'Gemini AI Concierge & Artisan Finder',
+        category: 'AI & Search',
+        status: 'failing',
+        summary: 'Gemini API Probe Failed',
+        detail: cleanMsg.slice(0, 220),
+        latencyMs: Date.now() - geminiStart,
+        actionHint: 'Check GEMINI_API_KEY validity and quota; local curator fallback remains active for shoppers.',
+      });
+    }
+  } else {
+    checks.push({
+      id: 'gemini_ai',
+      name: 'Gemini AI Concierge & Artisan Finder',
+      category: 'AI & Search',
+      status: 'working',
+      summary: 'GEMINI_API_KEY Configured',
+      detail: 'Server-side Gemini SDK client is initialized.',
+      latencyMs: Date.now() - geminiStart,
+    });
+  }
+
+  // 5. Pan-India Logistics & PIN Serviceability Engine
+  const pinStart = Date.now();
+  const samplePin = lookupIndianPincode('560001', 500);
+  checks.push({
+    id: 'logistics_pin',
+    name: 'Pan-India PIN & Courier Engine',
+    category: 'Maps & Location',
+    status: samplePin.serviceable ? 'working' : 'failing',
+    summary: samplePin.serviceable
+      ? `Verified (${samplePin.courierName} · ${samplePin.transitDays}d to 560001)`
+      : 'PIN Engine Check Failed',
+    detail: `Covers all serviceable Indian PIN regions with in-memory TTL caching (${etaCache.size} cached routes).`,
+    latencyMs: Date.now() - pinStart,
+  });
+
+  // 6. OTP & Email Notification Webhooks
+  const hookStart = Date.now();
+  const otpHook = validateOutboundWebhookUrl(process.env.OTP_WEBHOOK_URL);
+  const emailHook = validateOutboundWebhookUrl(process.env.EMAIL_WEBHOOK_URL);
+  const otpRaw = Boolean(process.env.OTP_WEBHOOK_URL?.trim());
+  const emailRaw = Boolean(process.env.EMAIL_WEBHOOK_URL?.trim());
+  const hasInvalidHook = (otpRaw && !otpHook.valid) || (emailRaw && !emailHook.valid);
+  if (hasInvalidHook) {
+    const errDetail = [
+      otpRaw && !otpHook.valid ? `OTP_WEBHOOK_URL: ${otpHook.reason || 'Invalid HTTPS URL'}` : '',
+      emailRaw && !emailHook.valid ? `EMAIL_WEBHOOK_URL: ${emailHook.reason || 'Invalid HTTPS URL'}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    console.error('[Server Health Check Failure · Webhooks]', { errDetail });
+    checks.push({
+      id: 'webhooks',
+      name: 'OTP & Email Alert Webhooks',
+      category: 'Messaging',
+      status: 'failing',
+      summary: 'Invalid or Blocked Webhook URL',
+      detail: errDetail,
+      latencyMs: Date.now() - hookStart,
+      actionHint: 'Webhook URLs must use public HTTPS endpoints (private/loopback hosts are blocked).',
+    });
+  } else if (otpHook.valid || emailHook.valid) {
+    checks.push({
+      id: 'webhooks',
+      name: 'OTP & Email Alert Webhooks',
+      category: 'Messaging',
+      status: 'working',
+      summary: `Live HTTPS Webhooks (${[otpHook.valid ? 'OTP' : '', emailHook.valid ? 'Email' : ''].filter(Boolean).join(' + ')})`,
+      detail: 'Validated public HTTPS webhook delivery is active.',
+      latencyMs: Date.now() - hookStart,
+    });
+  } else {
+    checks.push({
+      id: 'webhooks',
+      name: 'OTP & Email Alert Webhooks',
+      category: 'Messaging',
+      status: 'sandbox',
+      summary: 'Preview / Recorded Mode (No webhooks set)',
+      detail: 'Customer OTP login displays 6-digit preview codes in dev and records newsletter alerts locally.',
+      latencyMs: Date.now() - hookStart,
+      actionHint: 'Optional: set OTP_WEBHOOK_URL and EMAIL_WEBHOOK_URL for live SMS/email dispatch.',
+    });
+  }
+
+  const failingCount = checks.filter((c) => c.status === 'failing').length;
+  const workingCount = checks.filter((c) => c.status === 'working').length;
+  const fallbackOrSandboxCount = checks.length - failingCount - workingCount;
+
+  res.json({
+    checkedAt: new Date().toISOString(),
+    environment: IS_PRODUCTION ? 'production' : 'development',
+    totalDurationMs: Date.now() - startedAll,
+    overall: failingCount > 0 ? 'degraded' : 'healthy',
+    counts: {
+      working: workingCount,
+      sandboxOrFallback: fallbackOrSandboxCount,
+      failing: failingCount,
+    },
+    checks,
   });
 });
 
