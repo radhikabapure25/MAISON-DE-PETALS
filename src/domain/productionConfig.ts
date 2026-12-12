@@ -84,6 +84,61 @@ export function validateOutboundWebhookUrl(raw?: string | null): OutboundWebhook
   return { valid: true, normalizedUrl: parsed.toString() };
 }
 
+export type WebhookConfigClassification =
+  | { state: 'unset'; note?: string }
+  | { state: 'valid'; normalizedUrl: string }
+  | { state: 'invalid'; reason: string };
+
+const WEBHOOK_PLACEHOLDER_PATTERNS = [
+  /^(my_|your_|placeholder|example|none|disabled|null|undefined|todo|n\/a)/i,
+  /^<.*>$/,
+];
+
+/**
+ * Classifies an optional OTP/Email webhook environment variable for Admin diagnostics.
+ * Strips accidental outer quotes, treats empty/placeholder/plain-email entries as
+ * unconfigured sandbox mode rather than a broken service, while strictly flagging
+ * unsafe or malformed URLs (e.g., http://, localhost, private RFC1918/metadata IPs).
+ */
+export function classifyWebhookConfig(raw?: string | null): WebhookConfigClassification {
+  const stripped = (raw ?? '')
+    .trim()
+    .replace(/^['"]+/, '')
+    .replace(/['"]+$/, '')
+    .trim();
+
+  if (!stripped) {
+    return { state: 'unset' };
+  }
+
+  if (WEBHOOK_PLACEHOLDER_PATTERNS.some((re) => re.test(stripped))) {
+    return {
+      state: 'unset',
+      note: 'Placeholder value detected; running safely in local preview/recorded mode.',
+    };
+  }
+
+  // Plain email address or non-URL string entered where an https:// webhook endpoint is optional
+  if (!stripped.includes('://')) {
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(stripped)) {
+      return {
+        state: 'unset',
+        note: 'Email address detected instead of an HTTPS webhook relay URL; running in local recorded mode.',
+      };
+    }
+    return {
+      state: 'unset',
+      note: 'Non-URL text detected; optional HTTPS webhook relay is inactive (local recorded mode active).',
+    };
+  }
+
+  const check = validateOutboundWebhookUrl(stripped);
+  if (check.valid && check.normalizedUrl) {
+    return { state: 'valid', normalizedUrl: check.normalizedUrl };
+  }
+  return { state: 'invalid', reason: check.reason || 'Webhook URL is invalid or blocked.' };
+}
+
 export interface IntegrationReadiness {
   environment: 'production' | 'development';
   integrations: {

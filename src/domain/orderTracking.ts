@@ -19,6 +19,9 @@ export interface OrderEnrichmentMeta {
   saturdayDiscountInr?: number;
   courierName?: string;
   destCityState?: string;
+  buyerEmail?: string;
+  gstin?: string;
+  businessName?: string;
   deliveryAddress?: DeliveryAddress;
   itemsSnapshot?: OrderLineSnapshot[];
 }

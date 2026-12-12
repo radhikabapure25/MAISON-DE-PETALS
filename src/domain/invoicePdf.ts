@@ -32,6 +32,9 @@ export interface InvoiceViewModel {
   recipientName: string;
   recipientPhone: string;
   recipientAltPhone?: string;
+  buyerEmail?: string;
+  buyerBusinessName?: string;
+  buyerGstin?: string;
   addressType?: string;
   fullAddressLine: string;
   landmark?: string;
@@ -294,6 +297,9 @@ export function buildInvoiceViewModel(
     recipientName: deliveryAddr?.recipientName || order.customerName,
     recipientPhone: deliveryAddr?.phone ? `+91 ${deliveryAddr.phone}` : 'On file',
     recipientAltPhone: deliveryAddr?.alternatePhone ? `+91 ${deliveryAddr.alternatePhone}` : undefined,
+    buyerEmail: meta?.buyerEmail,
+    buyerBusinessName: meta?.businessName,
+    buyerGstin: meta?.gstin,
     addressType: deliveryAddr?.addressType,
     fullAddressLine,
     landmark: deliveryAddr?.landmark,
@@ -464,8 +470,14 @@ export function generateOrderInvoicePdf(
   const noteLines = vm.deliveryInstructions
     ? doc.splitTextToSize(`Gate / Delivery Note: ${vm.deliveryInstructions}`, leftW - 8)
     : [];
+  const gstLineCount = vm.buyerGstin || vm.buyerBusinessName ? 1 : 0;
   const leftLinesCount =
-    2 + addrLines.length + landmarkLines.length + noteLines.length + (vm.coordinatesLabel ? 2 : 0);
+    2 +
+    gstLineCount +
+    addrLines.length +
+    landmarkLines.length +
+    noteLines.length +
+    (vm.coordinatesLabel ? 2 : 0);
   const cardH = Math.max(42, 12 + leftLinesCount * 4.2);
 
   // Left Card: Deliver To (Accurate-to-the-Stone Doorstep Address)
@@ -491,6 +503,20 @@ export function generateOrderInvoicePdf(
   doc.setTextColor(...ESPRESSO);
   doc.text(vm.recipientName, margin + 4, ly);
   ly += 4.5;
+
+  if (vm.buyerGstin || vm.buyerBusinessName) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...EMERALD);
+    const b2bText = [
+      vm.buyerBusinessName ? vm.buyerBusinessName : null,
+      vm.buyerGstin ? `GSTIN: ${vm.buyerGstin}` : null,
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+    doc.text(b2bText, margin + 4, ly);
+    ly += 4.2;
+  }
 
   doc.setFont('courier', 'bold');
   doc.setFontSize(8.2);

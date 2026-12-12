@@ -33,6 +33,13 @@ import {
   fetchArtisanMapRecommendations,
   fetchMapsConfigKey,
 } from '../domain/apiClient';
+import {
+  ensureGoogleMapsAuthHook,
+  GoogleMapSafeBoundary,
+  hasGoogleMapsFailedGlobally,
+  markGoogleMapsFailedGlobally,
+  subscribeGoogleMapsFailure,
+} from './GoogleMapSafeBoundary';
 import type { PinCodeServiceability, Product } from '../domain/types';
 
 const INDIA_OVERVIEW_CENTER = { lat: 20.5937, lng: 78.9629 };
@@ -248,21 +255,13 @@ export function ArtisanMapView({
   }, [mapsApiKey]);
 
   useEffect(() => {
+    ensureGoogleMapsAuthHook();
     const onQuota = () => setMapMode('atlas');
     window.addEventListener('gmp-quota-exceeded', onQuota);
-    const w = window as Window & { gm_authFailure?: () => void };
-    const prevAuthFailure = w.gm_authFailure;
-    w.gm_authFailure = () => {
-      console.error('[Google Maps JS API Key / Auth Failure]', {
-        reason: 'Google Maps JS API rejected or quota exceeded (gm_authFailure).',
-        action: 'Switched to pan-India Studio Atlas',
-      });
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      setMapMode('atlas');
-    };
+    const unsub = subscribeGoogleMapsFailure(() => setMapMode('atlas'));
     return () => {
       window.removeEventListener('gmp-quota-exceeded', onQuota);
-      w.gm_authFailure = prevAuthFailure;
+      unsub();
     };
   }, []);
 
@@ -698,22 +697,46 @@ export function ArtisanMapView({
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Loading Google Maps…
                   </div>
-                ) : mapsApiKey ? (
-                  <APIProvider
-                    apiKey={mapsApiKey}
-                    language="en"
-                    region="IN"
-                    onError={(err) => console.error('[Google Maps APIProvider Error]', err)}
+                ) : mapsApiKey && !hasGoogleMapsFailedGlobally() ? (
+                  <GoogleMapSafeBoundary
+                    onMapError={() => setMapMode('atlas')}
+                    fallback={
+                      <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
+                        <MapPin className="w-8 h-8 text-[#8B6D62]" />
+                        <p className="font-display text-xl text-[#4A3731] dark:text-[#F9F2EC]">
+                          Switched to Studio Atlas
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setMapMode('atlas')}
+                          className="px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
+                        >
+                          Open Interactive Studio Atlas
+                        </button>
+                      </div>
+                    }
                   >
-                    <LiveGoogleMapPanel
-                      center={center}
-                      zoom={zoom}
-                      mapType={mapType}
-                      selectedStudioId={selectedStudioId}
-                      highlightedStudioIds={highlightedStudioIds}
-                      onSelectStudio={handleSelectStudio}
-                    />
-                  </APIProvider>
+                    <APIProvider
+                      apiKey={mapsApiKey}
+                      language="en"
+                      region="IN"
+                      onError={(err) => {
+                        markGoogleMapsFailedGlobally(
+                          err instanceof Error ? err.message : 'Google Maps APIProvider error'
+                        );
+                        setMapMode('atlas');
+                      }}
+                    >
+                      <LiveGoogleMapPanel
+                        center={center}
+                        zoom={zoom}
+                        mapType={mapType}
+                        selectedStudioId={selectedStudioId}
+                        highlightedStudioIds={highlightedStudioIds}
+                        onSelectStudio={handleSelectStudio}
+                      />
+                    </APIProvider>
+                  </GoogleMapSafeBoundary>
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
                     <MapPin className="w-8 h-8 text-[#8B6D62]" />

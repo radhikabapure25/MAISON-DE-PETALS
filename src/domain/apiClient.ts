@@ -501,6 +501,12 @@ export async function verifyPaymentOrder(
   if (rail === 'NETBANKING' && (!payload.bankName || payload.bankName.trim().length < 2)) {
     return { ok: false, error: 'Please select your bank to continue.' };
   }
+  if (rail === 'WALLET' && (!payload.bankName || payload.bankName.trim().length < 2)) {
+    return { ok: false, error: 'Please choose a wallet provider to continue.' };
+  }
+  if (rail === 'EMI' && (!payload.bankName || payload.bankName.trim().length < 2)) {
+    return { ok: false, error: 'Please select an EMI tenure plan to continue.' };
+  }
 
   pending.paid = true;
   return {
@@ -1046,7 +1052,7 @@ export async function fetchAdminSystemHealth(
   if (backend.source === 'backend' && backend.ok) {
     for (const check of backend.data.checks) {
       if (check.status === 'failing') {
-        console.error('[Admin System Health · Service Failing]', check);
+        console.warn('[Admin System Health · Service Failing]', check);
       }
     }
     return {

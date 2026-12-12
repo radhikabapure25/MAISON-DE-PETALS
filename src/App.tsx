@@ -8,6 +8,8 @@ import { BoutiqueStorefront } from './components/BoutiqueStorefront';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { GiftBox3DStudio } from './components/GiftBox3DStudio';
 import { CartDrawer } from './components/CartDrawer';
+import { CheckoutPage } from './components/CheckoutPage';
+import { DemoQrApprovalPage } from './components/DemoQrApprovalPage';
 import { OfferLandingPage } from './components/OfferLandingPage';
 import { CorporateGiftingPage } from './components/CorporateGiftingPage';
 import { ArtisanMapView } from './components/ArtisanMapView';
@@ -23,46 +25,25 @@ import { evaluateSaturdayOffer } from './domain/saturdayOffers';
 import { applyRouteSeo } from './domain/seo';
 import { checkPincodeServiceability } from './domain/apiClient';
 import { mergeCatalogWithAdminProducts } from './domain/orderTracking';
+import { parseAppHash, type AppRouteId } from './domain/checkoutFlow';
 import type { CartLineItem, PinCodeServiceability, Product } from './domain/types';
 
-type ActiveRoute =
-  | 'boutique'
-  | 'studio'
-  | 'offer'
-  | 'blog'
-  | 'docs'
-  | 'corporate'
-  | 'maps'
-  | 'workspace'
-  | 'legal';
+type ActiveRoute = AppRouteId;
 
-const LEGAL_TABS: LegalTab[] = ['security', 'terms', 'privacy', 'shipping', 'cookies'];
-
-function parseInitialHash(): { route: ActiveRoute; legalTab: LegalTab } {
-  if (typeof window === 'undefined') return { route: 'boutique', legalTab: 'security' };
-  const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase();
-  if (raw.startsWith('legal/')) {
-    const sub = raw.slice('legal/'.length) as LegalTab;
-    return {
-      route: 'legal',
-      legalTab: LEGAL_TABS.includes(sub) ? sub : 'security',
-    };
+function parseCurrentWindowHash(currentRoute: ActiveRoute = 'boutique'): {
+  route: ActiveRoute;
+  legalTab: LegalTab;
+  anchorId: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { route: 'boutique', legalTab: 'security', anchorId: null };
   }
-  if (raw === 'legal') return { route: 'legal', legalTab: 'security' };
-  const directRoutes: ActiveRoute[] = [
-    'boutique',
-    'studio',
-    'offer',
-    'blog',
-    'docs',
-    'corporate',
-    'maps',
-    'workspace',
-  ];
-  if (directRoutes.includes(raw as ActiveRoute)) {
-    return { route: raw as ActiveRoute, legalTab: 'security' };
-  }
-  return { route: 'boutique', legalTab: 'security' };
+  const parsed = parseAppHash(window.location.hash, currentRoute);
+  return {
+    route: parsed.route,
+    legalTab: parsed.legalTab as LegalTab,
+    anchorId: parsed.anchorId,
+  };
 }
 
 function MaisonDePetalsAppShell() {
@@ -76,9 +57,14 @@ function MaisonDePetalsAppShell() {
     clearAuthError,
     setActiveWorkspaceRole,
   } = useAuth();
-  const initialHash = useMemo(() => parseInitialHash(), []);
+  const initialHash = useMemo(() => parseCurrentWindowHash('boutique'), []);
   const [route, setRoute] = useState<ActiveRoute>(initialHash.route);
   const [legalTab, setLegalTab] = useState<LegalTab>(initialHash.legalTab);
+  const [pendingAnchorId, setPendingAnchorId] = useState<string | null>(initialHash.anchorId);
+  const [rawHash, setRawHash] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.hash : ''
+  );
+  const routeRef = useRef<ActiveRoute>(initialHash.route);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
@@ -88,16 +74,34 @@ function MaisonDePetalsAppShell() {
   };
 
   useEffect(() => {
+    routeRef.current = route;
+    if (pendingAnchorId) {
+      const targetId = pendingAnchorId;
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        }
+        setPendingAnchorId(null);
+      }, 60);
+      applyRouteSeo(route, legalTab);
+      clearAuthError();
+      return () => window.clearTimeout(timer);
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
     applyRouteSeo(route, legalTab);
     clearAuthError();
-  }, [route, legalTab, clearAuthError]);
+  }, [route, legalTab, pendingAnchorId, clearAuthError]);
 
   useEffect(() => {
     const onHashChange = () => {
-      const parsed = parseInitialHash();
+      const parsed = parseCurrentWindowHash(routeRef.current);
+      setRawHash(window.location.hash);
       setRoute(parsed.route);
       setLegalTab(parsed.legalTab);
+      setPendingAnchorId(parsed.anchorId);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -340,8 +344,8 @@ function MaisonDePetalsAppShell() {
         </div>
       )}
 
-      {/* Slim Non-Sticky Dismissible Announcement Bar (<= 36px) */}
-      {!bannerDismissed && (
+      {/* Slim Non-Sticky Dismissible Announcement Bar (<= 36px; hidden during focused checkout/demo-pay) */}
+      {!bannerDismissed && route !== 'checkout' && route !== 'demo-pay' && (
         <div className="bg-[#4A3731] dark:bg-[#261D1A] text-[#FAF5F0] text-xs px-4 sm:px-6 h-9 flex items-center justify-between gap-3 border-b border-white/10">
           <button
             type="button"
@@ -363,7 +367,8 @@ function MaisonDePetalsAppShell() {
         </div>
       )}
 
-      {/* Clean Single-Row 3-Zone Header */}
+      {/* Clean Single-Row 3-Zone Header (replaced by dedicated secure checkout header on #checkout/#demo-pay) */}
+      {route !== 'checkout' && route !== 'demo-pay' && (
       <header className="sticky top-0 z-30 bg-[#FFFDFB]/95 dark:bg-[#1C1614]/95 backdrop-blur-md border-b border-[#E8DDD3] dark:border-[#3A2E29] transition-colors duration-300">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           {/* Zone 1: MAISON DE PETALS Editorial Wordmark */}
@@ -525,6 +530,7 @@ function MaisonDePetalsAppShell() {
           ))}
         </nav>
       </header>
+      )}
 
       {/* Main Content */}
       <main className="flex-1">
@@ -613,10 +619,43 @@ function MaisonDePetalsAppShell() {
             onBackToShop={() => setRoute('boutique')}
           />
         )}
+
+        {route === 'checkout' && (
+          <CheckoutPage
+            items={cartItems}
+            pincode={pincode}
+            pinInfo={pinInfo}
+            saturdayOffer={saturdayOffer}
+            onPincodeChecked={(pin, info) => {
+              setPincode(pin);
+              setPinInfo(info);
+            }}
+            onUpdateQty={handleUpdateQty}
+            onRemoveItem={handleRemoveItem}
+            onClearCart={() => setCartItems([])}
+            onBackToShop={() => setRoute('boutique')}
+            onOpenBagDrawer={() => setCartOpen(true)}
+            onOpenOrders={() => setRoute('workspace')}
+          />
+        )}
+        {route === 'demo-pay' && (
+          <DemoQrApprovalPage
+            rawHash={rawHash}
+            onReturnToStore={() => {
+              try {
+                window.history.replaceState(null, '', `${window.location.pathname}#boutique`);
+              } catch {
+                // Ignore history restrictions
+              }
+              setRawHash('#boutique');
+              setRoute('boutique');
+            }}
+          />
+        )}
       </main>
 
-      {/* Quiet Editorial Footer (hidden on full-bleed 3D Studio route) */}
-      {route !== 'studio' && (
+      {/* Quiet Editorial Footer (hidden on full-bleed 3D Studio and focused Checkout/Demo-Pay routes) */}
+      {route !== 'studio' && route !== 'checkout' && route !== 'demo-pay' && (
         <footer className="bg-[#FFFDFB] dark:bg-[#1C1614] border-t border-[#E8DDD3] dark:border-[#3A2E29] pt-10 pb-20 sm:pb-12 px-6 transition-colors duration-300">
           <div className="max-w-7xl mx-auto space-y-6 text-xs text-[#786259] dark:text-[#C9B7AE]">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
@@ -765,11 +804,16 @@ function MaisonDePetalsAppShell() {
         onQuickAddProduct={handleQuickAdd}
         onInspectProduct={(product) => setSelectedProduct(product)}
         onOpenWorkspace={() => setRoute('workspace')}
+        onProceedToCheckoutPage={() => {
+          setCartOpen(false);
+          setBagToast(null);
+          setRoute('checkout');
+        }}
         saturdayOffer={saturdayOffer}
       />
 
       {/* Non-Blocking Added-to-Bag Floating Toast (lets shoppers keep browsing freely) */}
-      {bagToast && !cartOpen && (
+      {bagToast && !cartOpen && route !== 'checkout' && route !== 'demo-pay' && (
         <div
           role="status"
           aria-live="polite"
@@ -820,11 +864,13 @@ function MaisonDePetalsAppShell() {
         </div>
       )}
 
-      <GeminiConciergeDrawer
-        cartSummary={cartSummary}
-        open={conciergeOpen}
-        onOpenChange={setConciergeOpen}
-      />
+      {route !== 'checkout' && route !== 'demo-pay' && (
+        <GeminiConciergeDrawer
+          cartSummary={cartSummary}
+          open={conciergeOpen}
+          onOpenChange={setConciergeOpen}
+        />
+      )}
     </div>
   );
 }

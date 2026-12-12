@@ -74,6 +74,7 @@ interface CartDrawerProps {
   onQuickAddProduct: (product: Product) => void;
   onInspectProduct: (product: Product) => void;
   onOpenWorkspace: () => void;
+  onProceedToCheckoutPage?: () => void;
   saturdayOffer: SaturdayOfferStatus;
 }
 
@@ -154,6 +155,7 @@ export function CartDrawer({
   onQuickAddProduct,
   onInspectProduct,
   onOpenWorkspace,
+  onProceedToCheckoutPage,
   saturdayOffer,
 }: CartDrawerProps) {
   const {
@@ -1501,7 +1503,13 @@ export function CartDrawer({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDrawerStep('checkout')}
+                    onClick={() => {
+                      if (onProceedToCheckoutPage) {
+                        onProceedToCheckoutPage();
+                      } else {
+                        setDrawerStep('checkout');
+                      }
+                    }}
                     className="w-full py-3 text-xs sm:text-sm font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <span>Proceed to Checkout</span>

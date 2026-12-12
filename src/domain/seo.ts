@@ -9,6 +9,8 @@ export type SeoRouteKey =
   | 'corporate'
   | 'maps'
   | 'workspace'
+  | 'checkout'
+  | 'demo-pay'
   | 'legal';
 
 export interface RouteSeoMeta {
@@ -121,6 +123,22 @@ export function getRouteSeoMeta(route: SeoRouteKey, legalTab: LegalTab = 'securi
           'Track your Maison de Petals handcrafted orders, manage artisan seller studio listings, and access verified account settings.',
         robots: 'noindex, nofollow',
         canonicalHash: '#workspace',
+      };
+    case 'checkout':
+      return {
+        title: 'Secure Checkout & Payment — Maison de Petals',
+        description:
+          'Complete your handcrafted Indian gift order with doorstep map pinning, UPI QR, RBI-tokenized cards, NetBanking, EMI, and instant GST PDF invoices.',
+        robots: 'noindex, nofollow',
+        canonicalHash: '#checkout',
+      };
+    case 'demo-pay':
+      return {
+        title: 'Demo QR Payment Approval — Maison de Petals',
+        description:
+          'Interactive test-mode QR payment approval preview for Maison de Petals. No real money is charged.',
+        robots: 'noindex, nofollow',
+        canonicalHash: '#demo-pay',
       };
     case 'legal':
       return LEGAL_SEO[legalTab];

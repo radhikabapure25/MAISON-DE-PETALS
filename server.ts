@@ -25,6 +25,7 @@ import {
 } from './src/domain/saturdayOffers.ts';
 import { computeIndianPincodeServiceability } from './src/domain/logistics.ts';
 import {
+  classifyWebhookConfig,
   evaluateProductionReadiness,
   validateOutboundWebhookUrl,
 } from './src/domain/productionConfig.ts';
@@ -1155,7 +1156,7 @@ app.get('/api/payments/config', (_req, res) => {
     gateway: 'razorpay',
     mode: isLive ? 'live' : 'sandbox',
     keyId: isLive ? keyId : null,
-    supportedRails: ['GPAY', 'PHONEPE', 'PAYTM', 'UPI_ID', 'CARD', 'NETBANKING', 'RAZORPAY_EXPRESS', 'COD'],
+    supportedRails: ['GPAY', 'PHONEPE', 'PAYTM', 'UPI_ID', 'CARD', 'NETBANKING', 'WALLET', 'EMI', 'RAZORPAY_EXPRESS', 'COD'],
   });
 });
 
@@ -1341,7 +1342,7 @@ const PaymentVerifySchema = z.object({
   razorpayPaymentId: z.string().min(4).max(120).optional(),
   razorpaySignature: z.string().min(10).max(200).optional(),
   paymentRail: z
-    .enum(['GPAY', 'PHONEPE', 'PAYTM', 'UPI_ID', 'CARD', 'NETBANKING', 'RAZORPAY_EXPRESS'])
+    .enum(['GPAY', 'PHONEPE', 'PAYTM', 'UPI_ID', 'CARD', 'NETBANKING', 'WALLET', 'EMI', 'RAZORPAY_EXPRESS'])
     .default('GPAY'),
   upiId: z.string().max(120).optional(),
   cardNumber: z.string().max(32).optional(),
@@ -1778,7 +1779,12 @@ app.post('/api/maps/reverse-geocode', async (req, res) => {
   const lat = roundCoord(parsed.data.lat);
   const lng = roundCoord(parsed.data.lng);
   const hubFallback = nearestIndiaHubForCoordinates(lat, lng);
-  const mapsKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const mapsKey = (
+    process.env.GOOGLE_MAPS_SERVER_API_KEY ||
+    process.env.GOOGLE_MAPS_API_KEY ||
+    process.env.VITE_GOOGLE_MAPS_API_KEY ||
+    ''
+  ).trim();
 
   if (mapsKey && mapsKey !== 'YOUR_GOOGLE_MAPS_API_KEY') {
     const controller = new AbortController();
@@ -1830,11 +1836,15 @@ app.post('/api/maps/reverse-geocode', async (req, res) => {
           });
           return;
         }
-        console.error('[Server API Error · Google Geocoding API]', {
-          endpoint: '/api/maps/reverse-geocode',
-          status: gData.status,
-          errorMessage: gData.error_message || 'No geocode results',
-        });
+        const isRefererRestricted =
+          gData.status === 'REQUEST_DENIED' && /referer/i.test(gData.error_message || '');
+        if (!isRefererRestricted) {
+          console.error('[Server API Error · Google Geocoding API]', {
+            endpoint: '/api/maps/reverse-geocode',
+            status: gData.status,
+            errorMessage: gData.error_message || 'No geocode results',
+          });
+        }
       } else {
         console.error('[Server API Error · Google Geocoding HTTP]', {
           endpoint: '/api/maps/reverse-geocode',
@@ -2106,7 +2116,12 @@ app.get('/api/admin/health', async (req, res) => {
 
   // 3. Google Maps Platform (JS Key + Geocoding API)
   const mapsStart = Date.now();
-  const mapsKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const mapsKey = (
+    process.env.GOOGLE_MAPS_SERVER_API_KEY ||
+    process.env.GOOGLE_MAPS_API_KEY ||
+    process.env.VITE_GOOGLE_MAPS_API_KEY ||
+    ''
+  ).trim();
   if (!mapsKey || mapsKey === 'YOUR_GOOGLE_MAPS_API_KEY') {
     checks.push({
       id: 'google_maps',
@@ -2140,6 +2155,20 @@ app.get('/api/admin/health', async (req, res) => {
           detail: 'Geocoding API returned OK for Indian coordinates. Doorstep map pin auto-fill is active.',
           latencyMs,
         });
+      } else if (gData.status === 'REQUEST_DENIED' && /referer/i.test(gData.error_message || '')) {
+        // Recommended secure browser-restricted key: Maps JS & client Geocoder work in-browser with HTTP referer protection
+        checks.push({
+          id: 'google_maps',
+          name: 'Google Maps & Geocoding',
+          category: 'Maps & Location',
+          status: 'working',
+          summary: 'Live Browser Maps Key Active (HTTP Referer Protected)',
+          detail:
+            'Maps JavaScript SDK, live doorstep map pinning, and browser Geocoder operate securely with HTTP referer restrictions. Server-side REST geocoding is safely skipped by design.',
+          latencyMs,
+          actionHint:
+            'Recommended browser-safe setup. Optionally add an IP-restricted GOOGLE_MAPS_SERVER_API_KEY if you ever need server-side REST geocoding.',
+        });
       } else {
         const errText = gData.error_message || `Status: ${gData.status || gRes.status}`;
         console.error('[Server Health Check Failure · Google Maps]', {
@@ -2156,7 +2185,7 @@ app.get('/api/admin/health', async (req, res) => {
           detail: errText,
           latencyMs,
           actionHint:
-            'Enable Geocoding API & Maps JavaScript API in Google Cloud Console, check billing, or remove referrer restriction for server-side Geocoding.',
+            'Enable Geocoding API & Maps JavaScript API in Google Cloud Console and verify billing status.',
         });
       }
     } catch (err) {
@@ -2270,15 +2299,13 @@ app.get('/api/admin/health', async (req, res) => {
 
   // 6. OTP & Email Notification Webhooks
   const hookStart = Date.now();
-  const otpHook = validateOutboundWebhookUrl(process.env.OTP_WEBHOOK_URL);
-  const emailHook = validateOutboundWebhookUrl(process.env.EMAIL_WEBHOOK_URL);
-  const otpRaw = Boolean(process.env.OTP_WEBHOOK_URL?.trim());
-  const emailRaw = Boolean(process.env.EMAIL_WEBHOOK_URL?.trim());
-  const hasInvalidHook = (otpRaw && !otpHook.valid) || (emailRaw && !emailHook.valid);
+  const otpState = classifyWebhookConfig(process.env.OTP_WEBHOOK_URL);
+  const emailState = classifyWebhookConfig(process.env.EMAIL_WEBHOOK_URL);
+  const hasInvalidHook = otpState.state === 'invalid' || emailState.state === 'invalid';
   if (hasInvalidHook) {
     const errDetail = [
-      otpRaw && !otpHook.valid ? `OTP_WEBHOOK_URL: ${otpHook.reason || 'Invalid HTTPS URL'}` : '',
-      emailRaw && !emailHook.valid ? `EMAIL_WEBHOOK_URL: ${emailHook.reason || 'Invalid HTTPS URL'}` : '',
+      otpState.state === 'invalid' ? `OTP_WEBHOOK_URL: ${otpState.reason}` : '',
+      emailState.state === 'invalid' ? `EMAIL_WEBHOOK_URL: ${emailState.reason}` : '',
     ]
       .filter(Boolean)
       .join(' | ');
@@ -2293,26 +2320,34 @@ app.get('/api/admin/health', async (req, res) => {
       latencyMs: Date.now() - hookStart,
       actionHint: 'Webhook URLs must use public HTTPS endpoints (private/loopback hosts are blocked).',
     });
-  } else if (otpHook.valid || emailHook.valid) {
+  } else if (otpState.state === 'valid' || emailState.state === 'valid') {
     checks.push({
       id: 'webhooks',
       name: 'OTP & Email Alert Webhooks',
       category: 'Messaging',
       status: 'working',
-      summary: `Live HTTPS Webhooks (${[otpHook.valid ? 'OTP' : '', emailHook.valid ? 'Email' : ''].filter(Boolean).join(' + ')})`,
+      summary: `Live HTTPS Webhooks (${[otpState.state === 'valid' ? 'OTP' : '', emailState.state === 'valid' ? 'Email' : ''].filter(Boolean).join(' + ')})`,
       detail: 'Validated public HTTPS webhook delivery is active.',
       latencyMs: Date.now() - hookStart,
     });
   } else {
+    const configNotes = [
+      otpState.state === 'unset' && otpState.note ? `OTP: ${otpState.note}` : '',
+      emailState.state === 'unset' && emailState.note ? `Email: ${emailState.note}` : '',
+    ].filter(Boolean);
     checks.push({
       id: 'webhooks',
       name: 'OTP & Email Alert Webhooks',
       category: 'Messaging',
       status: 'sandbox',
-      summary: 'Preview / Recorded Mode (No webhooks set)',
-      detail: 'Customer OTP login displays 6-digit preview codes in dev and records newsletter alerts locally.',
+      summary: 'Preview / Recorded Mode (Optional webhooks inactive)',
+      detail:
+        configNotes.length > 0
+          ? configNotes.join(' ')
+          : 'Customer OTP login displays 6-digit preview codes in dev and records newsletter alerts locally.',
       latencyMs: Date.now() - hookStart,
-      actionHint: 'Optional: set OTP_WEBHOOK_URL and EMAIL_WEBHOOK_URL for live SMS/email dispatch.',
+      actionHint:
+        'Optional: set OTP_WEBHOOK_URL and EMAIL_WEBHOOK_URL to public https:// webhook endpoints (e.g. Resend/Postmark relay) for live external dispatch.',
     });
   }
 

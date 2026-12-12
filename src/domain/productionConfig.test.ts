@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  classifyWebhookConfig,
   evaluateProductionReadiness,
   validateOutboundWebhookUrl,
 } from './productionConfig.ts';
@@ -30,6 +31,22 @@ test('validateOutboundWebhookUrl blocks HTTP, loopback, private RFC1918, and clo
     const res = validateOutboundWebhookUrl(url);
     assert.equal(res.valid, false, `Expected ${url || '(empty)'} to be blocked`);
   }
+});
+
+test('classifyWebhookConfig treats placeholders and plain emails as unset sandbox mode while flagging unsafe URLs', () => {
+  assert.equal(classifyWebhookConfig('').state, 'unset');
+  assert.equal(classifyWebhookConfig('""').state, 'unset');
+  assert.equal(classifyWebhookConfig('MY_EMAIL_WEBHOOK_URL').state, 'unset');
+  assert.equal(classifyWebhookConfig('owner@example.com').state, 'unset');
+
+  const ok = classifyWebhookConfig('https://hooks.resend.example.com/v1/send');
+  assert.equal(ok.state, 'valid');
+
+  const httpBlocked = classifyWebhookConfig('http://hooks.example.com/email');
+  assert.equal(httpBlocked.state, 'invalid');
+
+  const ssrfBlocked = classifyWebhookConfig('https://127.0.0.1/internal');
+  assert.equal(ssrfBlocked.state, 'invalid');
 });
 
 test('evaluateProductionReadiness flags missing production secrets safely without leaking values', () => {

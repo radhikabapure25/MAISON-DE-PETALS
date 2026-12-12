@@ -15,6 +15,8 @@ export type PaymentRail =
   | 'UPI_ID'
   | 'CARD'
   | 'NETBANKING'
+  | 'WALLET'
+  | 'EMI'
   | 'RAZORPAY_EXPRESS'
   | 'COD';
 

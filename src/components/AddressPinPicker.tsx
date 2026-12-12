@@ -26,6 +26,13 @@ import {
 } from '../domain/addressAndMedia';
 import { fetchMapsConfigKey, reverseGeocodeCoordinates } from '../domain/apiClient';
 import { isValidIndianPincode } from '../domain/commerce';
+import {
+  ensureGoogleMapsAuthHook,
+  GoogleMapSafeBoundary,
+  hasGoogleMapsFailedGlobally,
+  markGoogleMapsFailedGlobally,
+  subscribeGoogleMapsFailure,
+} from './GoogleMapSafeBoundary';
 import type {
   AddressLabelType,
   DeliveryAddress,
@@ -74,6 +81,9 @@ export function AddressPinPicker({
         : undefined
     )
   );
+  const [mapsUnavailable, setMapsUnavailable] = useState<boolean>(() =>
+    hasGoogleMapsFailedGlobally()
+  );
   const [padZoom, setPadZoom] = useState<PadZoomLevel>('street');
   const [anchorCenter, setAnchorCenter] = useState<{ lat: number; lng: number }>({
     lat: value.lat,
@@ -89,7 +99,18 @@ export function AddressPinPicker({
   valueRef.current = value;
 
   useEffect(() => {
-    if (mapsApiKey) return;
+    ensureGoogleMapsAuthHook();
+    if (hasGoogleMapsFailedGlobally()) {
+      setMapsUnavailable(true);
+    }
+    const unsub = subscribeGoogleMapsFailure(() => {
+      setMapsUnavailable(true);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (mapsApiKey || mapsUnavailable) return;
     let mounted = true;
     void fetchMapsConfigKey().then((key) => {
       if (mounted && sanitizeApiKey(key)) {
@@ -99,12 +120,86 @@ export function AddressPinPicker({
     return () => {
       mounted = false;
     };
-  }, [mapsApiKey]);
+  }, [mapsApiKey, mapsUnavailable]);
 
   const pinExternalUrl = useMemo(
     () => buildGoogleMapsPinUrl(value.lat, value.lng),
     [value.lat, value.lng]
   );
+
+  const tryBrowserGoogleReverseGeocode = async (
+    lat: number,
+    lng: number
+  ): Promise<{
+    source: 'google_geocoding';
+    formattedAddress: string;
+    streetArea: string;
+    locality: string;
+    city: string;
+    state: string;
+    pincode: string;
+    landmarkHint?: string;
+  } | null> => {
+    const g = (
+      window as Window & {
+        google?: {
+          maps?: {
+            Geocoder?: new () => {
+              geocode: (
+                req: { location: { lat: number; lng: number } },
+                cb: (
+                  results: Array<{
+                    formatted_address?: string;
+                    address_components?: Array<{ long_name?: string; types?: string[] }>;
+                  }> | null,
+                  status: string
+                ) => void
+              ) => void;
+            };
+          };
+        };
+      }
+    ).google;
+    if (!g?.maps?.Geocoder) return null;
+
+    return new Promise((resolve) => {
+      try {
+        const geocoder = new g.maps!.Geocoder!();
+        geocoder.geocode({ location: { lat, lng } }, (results, status) => {
+          if (status !== 'OK' || !results || results.length === 0) {
+            resolve(null);
+            return;
+          }
+          const top = results[0];
+          const comps = top.address_components ?? [];
+          const pick = (...types: string[]): string =>
+            comps.find((c) => c.types?.some((t) => types.includes(t)))?.long_name?.trim() || '';
+
+          const streetNumber = pick('street_number', 'premise', 'subpremise');
+          const route = pick('route');
+          const sublocality = pick('sublocality_level_1', 'sublocality', 'neighborhood');
+          const locality = pick('locality', 'administrative_area_level_3', 'administrative_area_level_2');
+          const state = pick('administrative_area_level_1');
+          const postal = pick('postal_code');
+          const landmark = pick('point_of_interest', 'establishment', 'sublocality_level_2');
+          const streetArea = [streetNumber, route].filter(Boolean).join(', ') || sublocality;
+
+          resolve({
+            source: 'google_geocoding',
+            formattedAddress: top.formatted_address || `${streetArea}, ${locality}`,
+            streetArea,
+            locality: sublocality || locality,
+            city: locality,
+            state,
+            pincode: postal,
+            landmarkHint: landmark ? `Near ${landmark}` : undefined,
+          });
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  };
 
   const applyPinnedCoordinates = async (
     nextLat: number,
@@ -135,39 +230,48 @@ export function AddressPinPicker({
 
     setResolvingPin(true);
     try {
-      const geo = await reverseGeocodeCoordinates(lat, lng);
-      if (!geo.ok) {
-        setPinError(geo.error);
-        return;
-      }
+      const browserGeo = await tryBrowserGoogleReverseGeocode(lat, lng);
+      const geoData = browserGeo
+        ? browserGeo
+        : await (async () => {
+            const geo = await reverseGeocodeCoordinates(lat, lng);
+            if (!geo.ok) {
+              setPinError(geo.error);
+              return null;
+            }
+            return geo.data;
+          })();
+
+      if (!geoData) return;
+
       const latest = valueRef.current;
-      const resolvedPin = isValidIndianPincode(geo.data.pincode)
-        ? geo.data.pincode
+      const resolvedPin = isValidIndianPincode(geoData.pincode)
+        ? geoData.pincode
         : latest.pincode;
       const merged: DeliveryAddress = {
         ...latest,
         lat,
         lng,
         pinSource: source,
-        formattedPinAddress: geo.data.formattedAddress,
-        streetArea: latest.streetArea.trim() ? latest.streetArea : geo.data.streetArea,
-        locality: latest.locality.trim() ? latest.locality : geo.data.locality,
-        city: geo.data.city || latest.city,
-        state: geo.data.state || latest.state,
+        formattedPinAddress: geoData.formattedAddress,
+        streetArea: latest.streetArea.trim() ? latest.streetArea : geoData.streetArea,
+        locality: latest.locality.trim() ? latest.locality : geoData.locality,
+        city: geoData.city || latest.city,
+        state: geoData.state || latest.state,
         pincode: resolvedPin,
         landmark:
-          latest.landmark.trim() || !geo.data.landmarkHint
+          latest.landmark.trim() || !geoData.landmarkHint
             ? latest.landmark
-            : geo.data.landmarkHint,
+            : geoData.landmarkHint,
       };
       onChange(merged);
       if (resolvedPin !== latest.pincode && onPincodeCommit) {
         onPincodeCommit(resolvedPin);
       }
       setPinStatusText(
-        geo.data.source === 'google_geocoding'
+        geoData.source === 'google_geocoding'
           ? `Exact street verified via Google Maps (${lat.toFixed(6)}, ${lng.toFixed(6)})`
-          : `Pin locked near ${geo.data.locality}, ${geo.data.city} (${lat.toFixed(6)}, ${lng.toFixed(6)})`
+          : `Pin locked near ${geoData.locality}, ${geoData.city} (${lat.toFixed(6)}, ${lng.toFixed(6)})`
       );
     } finally {
       setResolvingPin(false);
@@ -315,50 +419,69 @@ export function AddressPinPicker({
           </div>
         </div>
 
-        {/* Live Google Map (when API key active) OR Interactive Zero-Billing Precision Pin Pad */}
-        {mapsApiKey ? (
-          <div className="relative" style={{ height: compact ? '210px' : '250px' }}>
-            <APIProvider apiKey={mapsApiKey} language="en" region="IN">
-              <GoogleMap
-                mapId="DEMO_MAP_ID"
-                internalUsageAttributionIds={[
-                  'gmp_mcp_codeassist_v1_aistudio',
-                  'gmp_git_agentskills_v1',
-                ]}
-                style={{ width: '100%', height: compact ? '210px' : '250px' }}
-                defaultCenter={{ lat: value.lat, lng: value.lng }}
-                center={{ lat: value.lat, lng: value.lng }}
-                defaultZoom={16}
-                gestureHandling="greedy"
-                streetViewControl={false}
-                mapTypeControl={false}
-                onClick={(ev) => {
-                  const ll = ev.detail.latLng;
-                  if (ll) {
-                    void applyPinnedCoordinates(ll.lat, ll.lng, 'MAP_PIN', true);
-                  }
+        {/* Live Google Map (when API key active & authorized) OR Interactive Zero-Billing Precision Pin Pad */}
+        {mapsApiKey && !mapsUnavailable ? (
+          <GoogleMapSafeBoundary
+            onMapError={() => setMapsUnavailable(true)}
+            fallback={
+              <div className="p-4 text-xs text-[#786259] dark:text-[#C9B7AE] bg-[#FAF5F0] dark:bg-[#1C1614]">
+                Switching to interactive doorstep pin pad…
+              </div>
+            }
+          >
+            <div className="relative" style={{ height: compact ? '210px' : '250px' }}>
+              <APIProvider
+                apiKey={mapsApiKey}
+                language="en"
+                region="IN"
+                onError={(err) => {
+                  markGoogleMapsFailedGlobally(
+                    err instanceof Error ? err.message : 'Google Maps APIProvider failed to load'
+                  );
+                  setMapsUnavailable(true);
                 }}
               >
-                <AdvancedMarker
-                  position={{ lat: value.lat, lng: value.lng }}
-                  draggable
-                  title="Drag to your exact building entrance"
-                  onDragEnd={(ev) => {
-                    const pos = ev.latLng;
-                    if (pos) {
-                      void applyPinnedCoordinates(pos.lat(), pos.lng(), 'MAP_PIN', true);
+                <GoogleMap
+                  mapId="DEMO_MAP_ID"
+                  internalUsageAttributionIds={[
+                    'gmp_mcp_codeassist_v1_aistudio',
+                    'gmp_git_agentskills_v1',
+                  ]}
+                  style={{ width: '100%', height: compact ? '210px' : '250px' }}
+                  defaultCenter={{ lat: value.lat, lng: value.lng }}
+                  center={{ lat: value.lat, lng: value.lng }}
+                  defaultZoom={16}
+                  gestureHandling="greedy"
+                  streetViewControl={false}
+                  mapTypeControl={false}
+                  onClick={(ev) => {
+                    const ll = ev.detail.latLng;
+                    if (ll) {
+                      void applyPinnedCoordinates(ll.lat, ll.lng, 'MAP_PIN', true);
                     }
                   }}
                 >
-                  <Pin
-                    background="#B85A3A"
-                    glyphColor="#FFFDFB"
-                    borderColor="#4A3731"
-                  />
-                </AdvancedMarker>
-              </GoogleMap>
-            </APIProvider>
-          </div>
+                  <AdvancedMarker
+                    position={{ lat: value.lat, lng: value.lng }}
+                    draggable
+                    title="Drag to your exact building entrance"
+                    onDragEnd={(ev) => {
+                      const pos = ev.latLng;
+                      if (pos) {
+                        void applyPinnedCoordinates(pos.lat(), pos.lng(), 'MAP_PIN', true);
+                      }
+                    }}
+                  >
+                    <Pin
+                      background="#B85A3A"
+                      glyphColor="#FFFDFB"
+                      borderColor="#4A3731"
+                    />
+                  </AdvancedMarker>
+                </GoogleMap>
+              </APIProvider>
+            </div>
+          </GoogleMapSafeBoundary>
         ) : (
           <div className="p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
