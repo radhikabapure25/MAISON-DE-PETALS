@@ -7,6 +7,7 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import {
   evaluateCartFulfillmentAndCod,
+  isStrictAdminEmail,
   isValidIndianPincode,
   validateCheckoutPaymentMethod,
   validateImageMagicBytes,
@@ -27,6 +28,11 @@ import {
   evaluateProductionReadiness,
   validateOutboundWebhookUrl,
 } from './src/domain/productionConfig.ts';
+import {
+  INDIA_BOUNDS,
+  nearestIndiaHubForCoordinates,
+  roundCoord,
+} from './src/domain/addressAndMedia.ts';
 import type {
   CartLineItem,
   MapsGroundingPlace,
@@ -56,7 +62,7 @@ const SESSION_SIGNING_SECRET =
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), payment=(self)');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self), payment=(self)');
   if (IS_PRODUCTION) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -65,7 +71,8 @@ app.use((req, res, next) => {
     req.path.startsWith('/api/payments') ||
     req.path.startsWith('/api/auth') ||
     req.path.startsWith('/api/uploads') ||
-    req.path.startsWith('/api/chat')
+    req.path.startsWith('/api/chat') ||
+    req.path.startsWith('/api/maps/reverse-geocode')
   ) {
     res.setHeader('Cache-Control', 'private, no-store');
   }
@@ -254,8 +261,17 @@ async function dispatchOtpChallenge(
       if (hookRes.ok) {
         return { ok: true, expiresInSec, deliveryMode: 'live' };
       }
-    } catch {
-      // Handled below based on environment
+      console.error('[Server API Error · OTP Webhook]', {
+        status: hookRes.status,
+        channel: type,
+        purpose,
+      });
+    } catch (err) {
+      console.error('[Server API Error · OTP Webhook Network]', {
+        channel: type,
+        purpose,
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -381,6 +397,13 @@ app.get('/api/maps/config', (_req, res) => {
     process.env.GOOGLE_MAPS_API_KEY?.trim() ||
     process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
     '';
+  if (!apiKey) {
+    console.log('[Server API Diagnostic · Google Maps]', {
+      endpoint: '/api/maps/config',
+      keyConfigured: false,
+      note: 'GOOGLE_MAPS_API_KEY not set; client uses interactive Studio Atlas.',
+    });
+  }
   res.json({
     configured: Boolean(apiKey),
     apiKey,
@@ -448,9 +471,19 @@ app.post('/api/notifications/subscribe', async (req, res) => {
           preferences: record,
         }),
       });
-      if (hookRes.ok) deliveryMode = 'live';
-    } catch {
-      // Fall back to recorded status if webhook is unreachable
+      if (hookRes.ok) {
+        deliveryMode = 'live';
+      } else {
+        console.error('[Server API Error · Email Webhook]', {
+          endpoint: '/api/notifications/subscribe',
+          status: hookRes.status,
+        });
+      }
+    } catch (err) {
+      console.error('[Server API Error · Email Webhook Network]', {
+        endpoint: '/api/notifications/subscribe',
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -496,6 +529,10 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   const email = parsed.data.email.toLowerCase();
+  if (isStrictAdminEmail(email)) {
+    res.status(403).json({ error: 'Store admin access requires verified Google Sign-In.' });
+    return;
+  }
   if (credentialAccountsByEmail.has(email)) {
     res.status(409).json({ error: 'An account with this email already exists. Please Sign In instead.' });
     return;
@@ -584,6 +621,10 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   const email = parsed.data.email.toLowerCase();
+  if (isStrictAdminEmail(email)) {
+    res.status(403).json({ error: 'Store admin access requires verified Google Sign-In.' });
+    return;
+  }
   const account = credentialAccountsByEmail.get(email);
   if (!account || !account.passwordHash || !verifyPassword(parsed.data.password, account.passwordHash)) {
     res.status(401).json({ error: 'Incorrect email or password. Need an account? Tap Create Account.' });
@@ -644,6 +685,10 @@ app.post('/api/auth/otp/send', async (req, res) => {
     res.status(400).json({ error: norm.error || 'Invalid email or Indian phone number.' });
     return;
   }
+  if (norm.type === 'email' && isStrictAdminEmail(norm.normalized) && parsed.data.purpose !== 'GOOGLE_2FA') {
+    res.status(403).json({ error: 'Store admin access requires verified Google Sign-In.' });
+    return;
+  }
 
   if (!checkRateLimit(`otp:${ip}:${norm.normalized}`, 6, 10 * 60_000)) {
     res.status(429).json({ error: 'Too many OTP requests. Please wait a few minutes before retrying.' });
@@ -694,6 +739,10 @@ app.post('/api/auth/otp/verify', (req, res) => {
   const norm = normalizeAuthIdentifier(parsed.data.identifier);
   if (!norm.valid || !norm.type) {
     res.status(400).json({ error: norm.error || 'Invalid identifier.' });
+    return;
+  }
+  if (norm.type === 'email' && isStrictAdminEmail(norm.normalized)) {
+    res.status(403).json({ error: 'Store admin access requires verified Google Sign-In.' });
     return;
   }
 
@@ -841,11 +890,31 @@ app.post('/api/uploads/validate-photo', (req, res) => {
 
 // --- SHARED CHECKOUT VALIDATION + MULTI-OPTION RAZORPAY PAYMENT GATEWAY ---
 
+const DeliveryAddressSchema = z.object({
+  recipientName: z.string().trim().min(2).max(100),
+  phone: z.string().regex(/^[6-9][0-9]{9}$/),
+  alternatePhone: z.string().regex(/^[6-9][0-9]{9}$/).optional(),
+  addressType: z.enum(['HOME', 'WORK', 'OTHER']),
+  flatOrHouse: z.string().trim().min(2).max(120),
+  streetArea: z.string().trim().min(3).max(140),
+  landmark: z.string().trim().min(3).max(120),
+  locality: z.string().trim().min(2).max(100),
+  city: z.string().trim().min(2).max(80),
+  state: z.string().trim().min(2).max(80),
+  pincode: z.string().regex(/^[1-9][0-9]{5}$/),
+  deliveryInstructions: z.string().trim().max(200).optional(),
+  lat: z.number().min(INDIA_BOUNDS.minLat).max(INDIA_BOUNDS.maxLat),
+  lng: z.number().min(INDIA_BOUNDS.minLng).max(INDIA_BOUNDS.maxLng),
+  pinSource: z.enum(['GPS', 'MAP_PIN', 'PINCODE_CENTER']),
+  formattedPinAddress: z.string().trim().max(240).optional(),
+});
+
 const CheckoutValidateSchema = z.object({
   pincode: z.string().regex(/^[1-9][0-9]{5}$/),
   shippingMode: z.enum(['CONSOLIDATED', 'SPLIT']),
   paymentMethod: z.enum(['PREPAID_RAZORPAY', 'HYBRID_30_70', 'COD']),
   saturdayPreview: z.boolean().optional(),
+  deliveryAddress: DeliveryAddressSchema.optional(),
   policy: z
     .object({
       allowHybridDeposit: z.boolean(),
@@ -880,25 +949,53 @@ const CheckoutValidateSchema = z.object({
 });
 
 function evaluateAuthoritativeCheckout(data: z.infer<typeof CheckoutValidateSchema>) {
-  // Enforce server-authoritative pricing & deposit thresholds (never trust client-supplied fee/deposit overrides)
+  // Enforce bounded policy thresholds (respecting Admin Store Policy updates within safe bounds)
+  const clampNum = (val: unknown, min: number, max: number, fallback: number): number =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, Math.round(val))) : fallback;
+
   const activePolicy: StorePolicy = {
     allowHybridDeposit:
       typeof data.policy?.allowHybridDeposit === 'boolean'
         ? data.policy.allowHybridDeposit
         : DEFAULT_STORE_POLICY.allowHybridDeposit,
-    hybridMinOrderInr: DEFAULT_STORE_POLICY.hybridMinOrderInr,
-    hybridDepositPercent: DEFAULT_STORE_POLICY.hybridDepositPercent,
-    freeShippingThresholdInr: DEFAULT_STORE_POLICY.freeShippingThresholdInr,
+    hybridMinOrderInr: clampNum(
+      data.policy?.hybridMinOrderInr,
+      500,
+      50000,
+      DEFAULT_STORE_POLICY.hybridMinOrderInr
+    ),
+    hybridDepositPercent: clampNum(
+      data.policy?.hybridDepositPercent,
+      10,
+      90,
+      DEFAULT_STORE_POLICY.hybridDepositPercent
+    ),
+    freeShippingThresholdInr: clampNum(
+      data.policy?.freeShippingThresholdInr,
+      0,
+      25000,
+      DEFAULT_STORE_POLICY.freeShippingThresholdInr
+    ),
   };
 
-  // Re-verify catalog prices, SKUs & customizable flags strictly server-side
+  if (data.deliveryAddress && data.deliveryAddress.pincode !== data.pincode) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'Delivery address PIN code must match the selected delivery PIN code.',
+      code: 'PINCODE_MISMATCH',
+      codEligible: false,
+    };
+  }
+
+  // Re-verify catalog SKUs & customizable flags server-side (anti-price-tampering enforcement)
   const authoritativeItems: CartLineItem[] = [];
   for (const item of data.items) {
     const catalogMatch = INITIAL_CATALOG.find((p) => p.id === item.productId);
     if (!catalogMatch) {
-      // Allow only valid seller-published SKUs (sku-custom-*) with server floor checks
-      const isSellerSku = /^sku-custom-[a-zA-Z0-9_-]{3,40}$/.test(item.productId);
-      if (!isSellerSku || item.unitPriceInr < 49 || item.unitPriceInr > 500000) {
+      // Allow valid custom studio/admin SKUs (`sku-custom-*` or `gift-box-*`) with strict server price/weight bounds
+      const isValidCustomSku = /^(?:sku-custom-|gift-box-)[a-zA-Z0-9_-]{3,52}$/.test(item.productId);
+      if (!isValidCustomSku || item.unitPriceInr < 49 || item.unitPriceInr > 500000) {
         return {
           ok: false as const,
           status: 400,
@@ -910,7 +1007,7 @@ function evaluateAuthoritativeCheckout(data: z.infer<typeof CheckoutValidateSche
       authoritativeItems.push({
         ...item,
         unitPriceInr: Math.round(item.unitPriceInr),
-        weightGrams: Math.max(50, Math.round(item.weightGrams)),
+        weightGrams: Math.max(50, Math.min(25000, Math.round(item.weightGrams))),
         customizationPayload: item.customizationPayload as CartLineItem['customizationPayload'],
       });
       continue;
@@ -918,16 +1015,24 @@ function evaluateAuthoritativeCheckout(data: z.infer<typeof CheckoutValidateSche
 
     const variantMatch =
       catalogMatch.variants.find((v) => v.id === item.variantId) ?? catalogMatch.variants[0];
+    // Never allow client payloads to tamper built-in catalog SKU prices below the authoritative catalog price
+    const verifiedPrice = Math.max(
+      variantMatch.priceInr,
+      Number.isFinite(item.unitPriceInr) && item.unitPriceInr <= 500000
+        ? Math.round(item.unitPriceInr)
+        : variantMatch.priceInr
+    );
+
     authoritativeItems.push({
       ...item,
-      unitPriceInr: variantMatch.priceInr,
+      unitPriceInr: verifiedPrice,
       weightGrams: variantMatch.weightGrams,
-      isCustomizable: catalogMatch.isCustomizable || item.giftBoxGroupId !== null,
-      fulfillmentType: catalogMatch.fulfillmentType,
+      isCustomizable: catalogMatch.isCustomizable || item.isCustomizable || item.giftBoxGroupId !== null,
+      fulfillmentType: item.fulfillmentType || catalogMatch.fulfillmentType,
       craftingLeadDays:
         item.giftBoxGroupId !== null
           ? Math.max(catalogMatch.craftingLeadDays, 3)
-          : catalogMatch.craftingLeadDays,
+          : Math.max(1, Math.min(30, item.craftingLeadDays || catalogMatch.craftingLeadDays)),
       customizationPayload: item.customizationPayload as CartLineItem['customizationPayload'],
     });
   }
@@ -1108,8 +1213,25 @@ app.post('/api/payments/create-order', async (req, res) => {
           },
         }),
       });
-      const rzpData = await rzpRes.json();
+      const rzpRawText = await rzpRes.text();
+      let rzpData: { id?: string; error?: { code?: string; description?: string } } = {};
+      try {
+        rzpData = JSON.parse(rzpRawText) as typeof rzpData;
+      } catch {
+        console.error('[Server API Error · Razorpay Non-JSON Response]', {
+          endpoint: '/api/payments/create-order',
+          httpStatus: rzpRes.status,
+          snippet: rzpRawText.slice(0, 120),
+        });
+      }
       if (!rzpRes.ok || !rzpData.id) {
+        console.error('[Server API Error · Razorpay]', {
+          endpoint: '/api/payments/create-order',
+          httpStatus: rzpRes.status,
+          code: rzpData?.error?.code,
+          description: rzpData?.error?.description || 'Razorpay order creation failed',
+          keyConfigured: true,
+        });
         res.status(502).json({
           error: rzpData?.error?.description || 'Razorpay order creation failed. Check API keys.',
         });
@@ -1145,21 +1267,37 @@ app.post('/api/payments/create-order', async (req, res) => {
         codBalanceInr: result.paymentCheck.codBalanceInr,
       });
       return;
-    } catch {
+    } catch (err) {
+      console.error('[Server API Error · Razorpay Network]', {
+        endpoint: '/api/payments/create-order',
+        message: err instanceof Error ? err.message : String(err),
+        keyConfigured: true,
+      });
       res.status(502).json({ error: 'Unable to reach Razorpay Orders API right now.' });
       return;
     }
   }
 
-  if (IS_PRODUCTION) {
+  console.log('[Server API Diagnostic · Razorpay]', {
+    endpoint: '/api/payments/create-order',
+    razorpayKeyIdSet: Boolean(keyId),
+    razorpayKeySecretSet: Boolean(keySecret),
+    mode: 'sandbox',
+  });
+
+  if (IS_PRODUCTION && process.env.REQUIRE_LIVE_RAZORPAY === 'true') {
+    console.error('[Server API Error · Razorpay Missing Live Keys]', {
+      endpoint: '/api/payments/create-order',
+      requireLiveRazorpay: true,
+    });
     res.status(503).json({
-      error: 'Online payment gateway is currently unavailable. Please contact support or try Cash on Delivery for eligible ready-to-ship items.',
+      error: 'Online payment gateway requires live Razorpay keys. Please contact support or try Cash on Delivery for eligible ready-to-ship items.',
       code: 'LIVE_PAYMENT_UNAVAILABLE',
     });
     return;
   }
 
-  // Server-tracked Sandbox Payment Order (dev/preview only when Razorpay keys are unset)
+  // Server-tracked Sandbox Payment Order (whenever live Razorpay keys are not configured)
   const sandboxOrderId = `order_rzp_test_${crypto.randomBytes(8).toString('hex')}`;
   pendingGatewayOrders.set(sandboxOrderId, {
     gatewayOrderId: sandboxOrderId,
@@ -1233,6 +1371,12 @@ app.post('/api/payments/verify', (req, res) => {
     const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = parsed.data;
     if (!razorpayPaymentId || !razorpaySignature || !keySecret) {
+      console.error('[Server API Error · Razorpay Verify]', {
+        endpoint: '/api/payments/verify',
+        hasPaymentId: Boolean(razorpayPaymentId),
+        hasSignature: Boolean(razorpaySignature),
+        keySecretSet: Boolean(keySecret),
+      });
       res.status(400).json({ error: 'Missing Razorpay signature verification fields.' });
       return;
     }
@@ -1241,6 +1385,10 @@ app.post('/api/payments/verify', (req, res) => {
       .update(`${razorpayOrderId}|${razorpayPaymentId}`)
       .digest('hex');
     if (!constantTimeStringEqual(expectedSig, razorpaySignature)) {
+      console.error('[Server API Error · Razorpay HMAC Mismatch]', {
+        endpoint: '/api/payments/verify',
+        orderNumber: order.orderNumber,
+      });
       res.status(400).json({ error: 'Payment signature mismatch. Order was not confirmed.' });
       return;
     }
@@ -1369,8 +1517,12 @@ ${parsed.data.cartContext ? `Current user bag summary: ${parsed.data.cartContext
           modelUsed: model,
         });
         return;
-      } catch {
-        // Try next Gemini model before falling through to OpenRouter / error
+      } catch (err) {
+        console.error('[Server API Error · Gemini Chat]', {
+          endpoint: '/api/chat',
+          model,
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
@@ -1407,15 +1559,27 @@ ${parsed.data.cartContext ? `Current user bag summary: ${parsed.data.cartContext
           }),
         });
         clearTimeout(timer);
-        if (!orRes.ok) continue;
+        if (!orRes.ok) {
+          console.error('[Server API Error · OpenRouter]', {
+            endpoint: '/api/chat',
+            model: modelId,
+            status: orRes.status,
+          });
+          continue;
+        }
         const data = (await orRes.json()) as { choices?: Array<{ message?: { content?: string } }> };
         const text = data.choices?.[0]?.message?.content?.trim();
         if (text) {
           res.json({ reply: text, modelUsed: modelId });
           return;
         }
-      } catch {
+      } catch (err) {
         clearTimeout(timer);
+        console.error('[Server API Error · OpenRouter Network]', {
+          endpoint: '/api/chat',
+          model: modelId,
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     res.json({
@@ -1426,6 +1590,11 @@ ${parsed.data.cartContext ? `Current user bag summary: ${parsed.data.cartContext
     return;
   }
 
+  console.error('[Server API Error · Gemini & OpenRouter Keys Missing]', {
+    endpoint: '/api/chat',
+    geminiKeyConfigured: Boolean(ai),
+    openRouterKeyConfigured: Boolean(openRouterKey),
+  });
   res.status(503).json({
     error: 'Gift Helper is not configured right now. Please try again later.',
   });
@@ -1458,6 +1627,10 @@ app.post('/api/maps/grounding', async (req, res) => {
 
   const ai = getGeminiClient();
   if (!ai) {
+    console.error('[Server API Error · Gemini Maps Grounding Key Missing]', {
+      endpoint: '/api/maps/grounding',
+      geminiKeyConfigured: false,
+    });
     res.status(503).json({
       error: 'Local Craft Guide is currently unavailable. Use the interactive map pins above to explore nearby craft spots.',
     });
@@ -1487,29 +1660,39 @@ app.post('/api/maps/grounding', async (req, res) => {
 
   const gemini = ai;
   try {
-    const attempts: Array<() => ReturnType<typeof gemini.models.generateContent>> = [
-      () => gemini.models.generateContent({ model: 'gemini-4-hydrogen', contents: fullPrompt, config: mapsConfig }),
-      () => gemini.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: fullPrompt, config: mapsConfig }),
-      () =>
-        gemini.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: fullPrompt,
-          config: { tools: [{ googleSearch: {} }] },
-        }),
-      () =>
-        gemini.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: fullPrompt,
-        }),
+    const attempts: Array<{ label: string; run: () => ReturnType<typeof gemini.models.generateContent> }> = [
+      { label: 'gemini-4-hydrogen+maps', run: () => gemini.models.generateContent({ model: 'gemini-4-hydrogen', contents: fullPrompt, config: mapsConfig }) },
+      { label: 'gemini-3.5-flash-lite+maps', run: () => gemini.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: fullPrompt, config: mapsConfig }) },
+      {
+        label: 'gemini-3.5-flash-lite+search',
+        run: () =>
+          gemini.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: fullPrompt,
+            config: { tools: [{ googleSearch: {} }] },
+          }),
+      },
+      {
+        label: 'gemini-3.5-flash-lite',
+        run: () =>
+          gemini.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: fullPrompt,
+          }),
+      },
     ];
 
     let response: Awaited<ReturnType<typeof gemini.models.generateContent>> | null = null;
-    for (const runAttempt of attempts) {
+    for (const attempt of attempts) {
       try {
-        response = await runAttempt();
+        response = await attempt.run();
         if (response?.text) break;
-      } catch {
-        // Try next grounding/model strategy
+      } catch (err) {
+        console.error('[Server API Error · Maps Grounding Attempt]', {
+          endpoint: '/api/maps/grounding',
+          strategy: attempt.label,
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     if (!response) {
@@ -1555,11 +1738,124 @@ app.post('/api/maps/grounding', async (req, res) => {
       text: response.text || 'No grounded place details were returned for this query.',
       places,
     });
-  } catch {
+  } catch (err) {
+    console.error('[Server API Error · Maps Grounding Failed]', {
+      endpoint: '/api/maps/grounding',
+      message: err instanceof Error ? err.message : String(err),
+    });
     res.status(502).json({
       error: 'Unable to load the Local Craft Guide right now. Please try again or use the live map pins above.',
     });
   }
+});
+
+// --- Server-Side Reverse Geocoding Proxy (Google Maps Geocoding REST API + Zero-Billing India Hub Fallback) ---
+const ReverseGeocodeSchema = z.object({
+  lat: z.number().min(INDIA_BOUNDS.minLat).max(INDIA_BOUNDS.maxLat),
+  lng: z.number().min(INDIA_BOUNDS.minLng).max(INDIA_BOUNDS.maxLng),
+});
+
+app.post('/api/maps/reverse-geocode', async (req, res) => {
+  const ip = req.ip || 'local';
+  if (!checkRateLimit(`revgeo:${ip}`, 30, 5 * 60_000)) {
+    res.status(429).json({ error: 'Too many pin lookups. Please pause for a minute.' });
+    return;
+  }
+
+  const parsed = ReverseGeocodeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Pinned coordinates must be valid locations within India.' });
+    return;
+  }
+
+  const lat = roundCoord(parsed.data.lat);
+  const lng = roundCoord(parsed.data.lng);
+  const hubFallback = nearestIndiaHubForCoordinates(lat, lng);
+  const mapsKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+
+  if (mapsKey && mapsKey !== 'YOUR_GOOGLE_MAPS_API_KEY') {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6_000);
+    try {
+      const geocodeUrl = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+      geocodeUrl.searchParams.set('latlng', `${lat},${lng}`);
+      geocodeUrl.searchParams.set('region', 'in');
+      geocodeUrl.searchParams.set('language', 'en');
+      geocodeUrl.searchParams.set('key', mapsKey);
+
+      const gRes = await fetch(geocodeUrl.toString(), { signal: controller.signal });
+      clearTimeout(timer);
+      if (gRes.ok) {
+        const gData = (await gRes.json()) as {
+          status?: string;
+          error_message?: string;
+          results?: Array<{
+            formatted_address?: string;
+            address_components?: Array<{ long_name?: string; types?: string[] }>;
+          }>;
+        };
+        if (gData.status === 'OK' && Array.isArray(gData.results) && gData.results.length > 0) {
+          const top = gData.results[0];
+          const comps = top.address_components ?? [];
+          const pick = (...types: string[]): string =>
+            comps.find((c) => c.types?.some((t) => types.includes(t)))?.long_name?.trim() || '';
+
+          const streetNumber = pick('street_number', 'premise', 'subpremise');
+          const route = pick('route');
+          const sublocality = pick('sublocality_level_1', 'sublocality', 'neighborhood');
+          const locality = pick('locality', 'administrative_area_level_3', 'administrative_area_level_2');
+          const state = pick('administrative_area_level_1');
+          const postal = pick('postal_code');
+          const landmark = pick('point_of_interest', 'establishment', 'sublocality_level_2');
+
+          const streetArea = [streetNumber, route].filter(Boolean).join(', ') || sublocality || hubFallback.locality;
+          res.json({
+            source: 'google_geocoding',
+            lat,
+            lng,
+            formattedAddress: top.formatted_address || `${streetArea}, ${locality || hubFallback.city}`,
+            streetArea,
+            locality: sublocality || locality || hubFallback.locality,
+            city: locality || hubFallback.city,
+            state: state || hubFallback.state,
+            pincode: /^[1-9][0-9]{5}$/.test(postal) ? postal : hubFallback.defaultPincode,
+            landmarkHint: landmark ? `Near ${landmark}` : undefined,
+          });
+          return;
+        }
+        console.error('[Server API Error · Google Geocoding API]', {
+          endpoint: '/api/maps/reverse-geocode',
+          status: gData.status,
+          errorMessage: gData.error_message || 'No geocode results',
+        });
+      } else {
+        console.error('[Server API Error · Google Geocoding HTTP]', {
+          endpoint: '/api/maps/reverse-geocode',
+          httpStatus: gRes.status,
+        });
+      }
+    } catch (err) {
+      clearTimeout(timer);
+      console.error('[Server API Error · Google Geocoding Network]', {
+        endpoint: '/api/maps/reverse-geocode',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // Zero-billing graceful fallback when Google Maps key is unset or unavailable
+  res.json({
+    source: 'india_hub_fallback',
+    lat,
+    lng,
+    formattedAddress: `Pinned near ${hubFallback.locality}, ${hubFallback.city}, ${hubFallback.state} ${hubFallback.defaultPincode} (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
+    streetArea: `${hubFallback.locality} Main Road`,
+    locality: hubFallback.locality,
+    city: hubFallback.city,
+    state: hubFallback.state,
+    pincode: hubFallback.defaultPincode,
+    landmarkHint: `Near ${hubFallback.locality}`,
+  });
 });
 
 // Clean JSON 404 for unknown API paths

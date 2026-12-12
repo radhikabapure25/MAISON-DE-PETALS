@@ -513,17 +513,9 @@ export function can(
   if (!actor || !actor.emailVerified) return false;
   const roles = new Set(actor.roles);
 
-  const isPrimary = roles.has('ADMIN') && isStrictAdminEmail(actor.email);
+  const isGoogleOrUnsetProvider = !actor.authProvider || actor.authProvider === 'google';
+  const isPrimary = roles.has('ADMIN') && isGoogleOrUnsetProvider && isStrictAdminEmail(actor.email);
   if (isPrimary) return true;
-
-  const isVerifiedGoogleSubAdmin =
-    actor.authProvider === 'google' &&
-    isActiveSubAdminEmail(actor.email, actor.activeSubAdminEmails);
-
-  if (isVerifiedGoogleSubAdmin) {
-    if (action === 'admin:manage_sub_admins') return false;
-    return true;
-  }
 
   switch (action) {
     case 'order:read':

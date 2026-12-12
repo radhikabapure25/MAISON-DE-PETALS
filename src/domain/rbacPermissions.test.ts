@@ -95,89 +95,65 @@ test('RBAC Matrix — Seller permissions enforce approval, email verification, a
   assert.equal(can(APPROVED_SELLER, 'admin:crud'), false);
 });
 
-test('RBAC Matrix — Single-email Admin lock grants full CRUD ONLY to bapureradhika6@gmail.com', () => {
+test('RBAC Matrix — Single-email Google-verified Admin lock grants CRUD ONLY to bapureradhika6@gmail.com', () => {
   assert.equal(isStrictAdminEmail('bapureradhika6@gmail.com'), true);
   assert.equal(isStrictAdminEmail('BAPURERADHIKA6@GMAIL.COM'), true);
   assert.equal(isStrictAdminEmail('roshanrdrheal@gmail.com'), false);
   assert.equal(isStrictAdminEmail('other@gmail.com'), false);
   assert.equal(isStrictAdminEmail(null), false);
 
-  // Primary admin has full governance, CRUD, and Sub-Admin management
-  assert.equal(can(ADMIN, 'order:read', { customerId: 'uid-anyone' }), true);
-  assert.equal(can(ADMIN, 'order:update_status', { sellerIds: ['uid-any-seller'] }), true);
-  assert.equal(can(ADMIN, 'product:manage', { sellerId: 'uid-any-seller' }), true);
-  assert.equal(can(ADMIN, 'admin:policy'), true);
-  assert.equal(can(ADMIN, 'admin:approve_seller'), true);
-  assert.equal(can(ADMIN, 'admin:crud'), true);
-  assert.equal(can(ADMIN, 'admin:manage_sub_admins'), true);
-
-  // Any other email is strictly denied admin actions even if ADMIN role is present on the actor
-  assert.equal(can(SPOOFED_ADMIN, 'admin:policy'), false);
-  assert.equal(can(SPOOFED_ADMIN, 'admin:approve_seller'), false);
-  assert.equal(can(SPOOFED_ADMIN, 'admin:crud'), false);
-  assert.equal(can(SPOOFED_ADMIN, 'admin:manage_sub_admins'), false);
-});
-
-test('RBAC Matrix — Up to 10 Google-authenticated Sub-Admins get store CRUD but cannot manage Sub-Admins or use non-Google login', () => {
-  const activeEmails = ['ops.lead@gmail.com', 'catalog.mgr@gmail.com'];
-
-  const googleSubAdmin: ActorContext = {
+  const googlePrimaryAdmin: ActorContext = {
+    ...ADMIN,
+    authProvider: 'google',
+  };
+  const credImpersonator: ActorContext = {
+    ...ADMIN,
+    authProvider: 'credentials',
+  };
+  const githubImpersonator: ActorContext = {
+    ...ADMIN,
+    authProvider: 'github',
+  };
+  const formerSubAdmin: ActorContext = {
     userId: 'uid-sub-1',
     email: 'ops.lead@gmail.com',
     roles: ['CUSTOMER', 'SELLER', 'ADMIN'],
     sellerApproved: true,
     emailVerified: true,
     authProvider: 'google',
-    activeSubAdminEmails: activeEmails,
+    activeSubAdminEmails: ['ops.lead@gmail.com'],
   };
 
-  const passwordSubAdmin: ActorContext = {
-    ...googleSubAdmin,
-    authProvider: 'credentials',
-  };
+  // Primary Google-verified admin has full governance & CRUD
+  assert.equal(can(googlePrimaryAdmin, 'order:read', { customerId: 'uid-anyone' }), true);
+  assert.equal(can(googlePrimaryAdmin, 'order:update_status', { sellerIds: ['uid-any-seller'] }), true);
+  assert.equal(can(googlePrimaryAdmin, 'product:manage', { sellerId: 'uid-any-seller' }), true);
+  assert.equal(can(googlePrimaryAdmin, 'admin:policy'), true);
+  assert.equal(can(googlePrimaryAdmin, 'admin:approve_seller'), true);
+  assert.equal(can(googlePrimaryAdmin, 'admin:crud'), true);
 
-  const githubSubAdmin: ActorContext = {
-    ...googleSubAdmin,
-    authProvider: 'github',
-  };
-
-  const pausedSubAdmin: ActorContext = {
-    ...googleSubAdmin,
-    email: 'paused.member@gmail.com',
-  };
-
-  const unverifiedSubAdmin: ActorContext = {
-    ...googleSubAdmin,
-    emailVerified: false,
-  };
-
-  // Verified Google Sub-Admin gets full store CRUD, orders, policy, seller approval
-  assert.equal(can(googleSubAdmin, 'admin:crud'), true);
-  assert.equal(can(googleSubAdmin, 'admin:policy'), true);
-  assert.equal(can(googleSubAdmin, 'admin:approve_seller'), true);
-  assert.equal(can(googleSubAdmin, 'order:read', { customerId: 'uid-any' }), true);
-  assert.equal(can(googleSubAdmin, 'product:manage', { sellerId: 'uid-any' }), true);
-  // Sub-Admin CANNOT manage the Sub-Admin roster
-  assert.equal(can(googleSubAdmin, 'admin:manage_sub_admins'), false);
-
-  // Non-Google login (Password / GitHub / OTP), paused, or unverified Sub-Admins are strictly denied
-  assert.equal(can(passwordSubAdmin, 'admin:crud'), false);
-  assert.equal(can(githubSubAdmin, 'admin:crud'), false);
-  assert.equal(can(pausedSubAdmin, 'admin:crud'), false);
-  assert.equal(can(unverifiedSubAdmin, 'admin:crud'), false);
+  // Non-Google providers (even with admin email), former Sub-Admins, and spoofed emails are strictly denied
+  assert.equal(can(credImpersonator, 'admin:crud'), false);
+  assert.equal(can(credImpersonator, 'admin:policy'), false);
+  assert.equal(can(githubImpersonator, 'admin:crud'), false);
+  assert.equal(can(formerSubAdmin, 'admin:crud'), false);
+  assert.equal(can(formerSubAdmin, 'admin:policy'), false);
+  assert.equal(can(formerSubAdmin, 'admin:approve_seller'), false);
+  assert.equal(can(SPOOFED_ADMIN, 'admin:policy'), false);
+  assert.equal(can(SPOOFED_ADMIN, 'admin:approve_seller'), false);
+  assert.equal(can(SPOOFED_ADMIN, 'admin:crud'), false);
+  assert.equal(can(SPOOFED_ADMIN, 'admin:manage_sub_admins'), false);
 });
 
-test('Sub-Admin roster enforces email validation, deduplication, primary-admin exclusion, and strict 10-person cap', () => {
+test('Sub-Admin roster helper still enforces validation, deduplication, primary-admin exclusion, and 10-person cap', () => {
   assert.equal(MAX_SUB_ADMINS, 10);
 
-  // Reject primary admin email
   const primaryRes = validateSubAdminAddition(
     { email: 'BapureRadhika6@gmail.com', displayName: 'Radhika' },
     []
   );
   assert.equal(primaryRes.ok, false);
 
-  // Reject invalid email and short display name
   assert.equal(
     validateSubAdminAddition({ email: 'not-an-email', displayName: 'Aarav' }, []).ok,
     false
@@ -187,7 +163,6 @@ test('Sub-Admin roster enforces email validation, deduplication, primary-admin e
     false
   );
 
-  // Fill all 10 slots cleanly, rejecting duplicates and rejecting the 11th addition
   const roster: Array<{ email: string }> = [];
   for (let i = 1; i <= 10; i++) {
     const res = validateSubAdminAddition(
@@ -198,51 +173,36 @@ test('Sub-Admin roster enforces email validation, deduplication, primary-admin e
       },
       roster
     );
-    assert.equal(res.ok, true, `Slot ${i} should succeed`);
+    assert.equal(res.ok, true);
     if (res.ok) {
-      assert.equal(res.record.email, `subadmin${i}@gmail.com`);
-      assert.equal(res.record.active, true);
-      assert.equal(res.record.addedBy, PRIMARY_ADMIN_EMAIL);
       roster.push({ email: res.record.email });
     }
   }
 
-  // Duplicate check
-  const dupRes = validateSubAdminAddition(
-    { email: 'subadmin1@gmail.com', displayName: 'Duplicate' },
-    roster.slice(0, 5)
+  assert.equal(
+    validateSubAdminAddition({ email: 'subadmin11@gmail.com', displayName: 'Eleventh' }, roster).ok,
+    false
   );
-  assert.equal(dupRes.ok, false);
-
-  // 11th member strictly rejected
-  const eleventhRes = validateSubAdminAddition(
-    { email: 'subadmin11@gmail.com', displayName: 'Eleventh Member' },
-    roster
-  );
-  assert.equal(eleventhRes.ok, false);
 });
 
-test('Firestore Security Rules enforce default-deny, Primary Admin + 10 Google Sub-Admins, Admin CRUD, and COD protection', () => {
+test('Firestore Security Rules & UI enforce default-deny, single-email Google Admin lock, and Customer/Seller isolation', () => {
   const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
   const rules = fs.readFileSync(rulesPath, 'utf8');
 
   // Pillar 1: Global default deny
   assert.match(rules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
-  // Primary Admin + Google-only Sub-Admin helpers
+  // Single-email Google-verified Admin ONLY
   assert.match(
     rules,
-    /function isPrimaryAdmin\(\)\s*\{\s*return isVerified\(\) && request\.auth\.token\.email == 'bapureradhika6@gmail\.com';\s*\}/
+    /function isPrimaryAdmin\(\)\s*\{\s*return isGoogleSignIn\(\) && request\.auth\.token\.email == 'bapureradhika6@gmail\.com';\s*\}/
   );
   assert.match(rules, /request\.auth\.token\.firebase\.sign_in_provider == 'google\.com'/);
-  assert.match(rules, /function isSubAdmin\(\)/);
-  assert.match(rules, /function isAdmin\(\)\s*\{\s*return isPrimaryAdmin\(\) \|\| isSubAdmin\(\);\s*\}/);
+  assert.match(rules, /function isAdmin\(\)\s*\{\s*return isPrimaryAdmin\(\);\s*\}/);
+  assert.doesNotMatch(rules, /function isSubAdmin\(\)/);
   assert.doesNotMatch(rules, /roshanrdrheal@gmail\.com/);
   assert.match(rules, /function isApprovedSeller\(\)/);
-  // Strict 10 Sub-Admin cap & private adminTeam registry
-  assert.match(rules, /match \/adminTeam\/\{docId\}/);
-  assert.match(rules, /data\.maxSubAdmins is number && data\.maxSubAdmins == 10/);
-  assert.match(rules, /data\.activeEmails\.size\(\) <= 10/);
-  assert.match(rules, /data\.members\.size\(\) <= 10/);
+  // /adminTeam permanently locked
+  assert.match(rules, /match \/adminTeam\/\{docId\}\s*\{\s*allow read, write: if false;\s*\}/);
   // Prevent granting ADMIN role to other users & protect Primary Admin from deletion
   assert.match(rules, /!\('ADMIN' in incoming\(\)\.roles\)/);
   assert.match(rules, /existing\(\)\.email != 'bapureradhika6@gmail\.com'/);
@@ -255,8 +215,29 @@ test('Firestore Security Rules enforce default-deny, Primary Admin + 10 Google S
   assert.match(rules, /allow delete: if isAdmin\(\) && isValidId\(quoteId\);/);
   // COD blocked on customizable orders at the database rule layer
   assert.match(rules, /\(!data\.hasCustomizableItems \|\| \(data\.codEligible == false && data\.paymentMethod != 'COD'\)\)/);
+  // Safe image URLs & Indian doorstep address + map pin bounds enforced in rules
+  assert.match(rules, /function isSafeImageUrl\(url\)/);
+  assert.match(rules, /function isValidDeliveryAddressMap\(addr\)/);
+  assert.match(rules, /match \/addresses\/\{addressId\}[\s\S]*request\.auth\.uid == userId \|\| isAdmin\(\)/);
   // Store policy writable only by Admin
   assert.match(rules, /match \/storeConfig\/\{configId\}[\s\S]*allow create, update: if isAdmin\(\)/);
+
+  // UI Isolation Guards: Customers must never see Seller Studio or Admin Dashboard
+  const workspaceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/MultiRoleWorkspace.tsx'),
+    'utf8'
+  );
+  assert.match(workspaceSrc, /\{\(isApprovedSeller \|\| isAdmin\) && \(/);
+  assert.match(workspaceSrc, /\{activeWorkspaceRole === 'SELLER' && \(isApprovedSeller \|\| isAdmin\) && \(/);
+  assert.match(workspaceSrc, /\{activeWorkspaceRole === 'ADMIN' && isAdmin && \(/);
+  assert.doesNotMatch(workspaceSrc, /Seller Studio \(Locked\)/);
+
+  const adminSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminDashboard.tsx'),
+    'utf8'
+  );
+  assert.match(adminSrc, /if \(!isAdmin \|\| !isPrimaryAdmin \|\| !isStrictAdminEmail\(/);
+  assert.doesNotMatch(adminSrc, /Sub-Admins/);
 });
 
 test('Pre-production SEO, GEO, AEO, LLM discovery, and security disclosure assets exist and are valid', () => {

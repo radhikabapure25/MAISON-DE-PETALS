@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.mjs",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
-    "test": "tsx --test src/domain/commerce.test.ts src/domain/paymentRails.test.ts src/domain/saturdayOffers.test.ts src/domain/rbacPermissions.test.ts src/domain/productionConfig.test.ts src/domain/imageVariations.test.ts src/domain/apiClient.test.ts",
+    "test": "tsx --test src/domain/commerce.test.ts src/domain/paymentRails.test.ts src/domain/saturdayOffers.test.ts src/domain/rbacPermissions.test.ts src/domain/productionConfig.test.ts src/domain/orderTracking.test.ts src/domain/apiClient.test.ts src/domain/addressAndMedia.test.ts",
     "check": "npm run lint && npm run lint:rules && npm test && npm run build"
   },
   "dependencies": {

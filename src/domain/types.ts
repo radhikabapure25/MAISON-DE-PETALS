@@ -92,6 +92,9 @@ export interface Product {
   category: ProductCategory;
   imageUrl: string;
   galleryImages?: string[];
+  material?: string;
+  dimensions?: string;
+  careInstructions?: string;
   fulfillmentType: FulfillmentType;
   craftingLeadDays: number;
   giftBoxEligible: boolean;
@@ -103,6 +106,40 @@ export interface Product {
   rating: number;
   reviewCount: number;
   active: boolean;
+}
+
+export type AddressLabelType = 'HOME' | 'WORK' | 'OTHER';
+
+export type PinPrecisionSource = 'GPS' | 'MAP_PIN' | 'PINCODE_CENTER';
+
+export interface GeoCoordinates {
+  lat: number;
+  lng: number;
+}
+
+export interface DeliveryAddress {
+  recipientName: string;
+  phone: string;
+  alternatePhone?: string;
+  addressType: AddressLabelType;
+  flatOrHouse: string;
+  streetArea: string;
+  landmark: string;
+  locality: string;
+  city: string;
+  state: string;
+  pincode: string;
+  deliveryInstructions?: string;
+  lat: number;
+  lng: number;
+  pinSource: PinPrecisionSource;
+  formattedPinAddress?: string;
+}
+
+export interface SavedAddressRecord extends DeliveryAddress {
+  id: string;
+  isDefault: boolean;
+  createdAtLabel?: string;
 }
 
 export interface CartLineItem {
@@ -208,6 +245,7 @@ export interface OrderRecord {
   customerId: string;
   customerName: string;
   destPincode: string;
+  deliveryAddress?: DeliveryAddress;
   shippingMode: ShippingMode;
   hasCustomizableItems: boolean;
   codEligible: boolean;

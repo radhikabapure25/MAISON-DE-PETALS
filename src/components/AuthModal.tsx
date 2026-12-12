@@ -35,6 +35,7 @@ export function AuthModal() {
     sendOtp,
     verifyOtp,
     authError,
+    clearAuthError,
   } = useAuth();
 
   const [tab, setTab] = useState<AuthTab>('google');
@@ -68,11 +69,19 @@ export function AuthModal() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authModalOpen, busy, closeAuthModal]);
 
+  useEffect(() => {
+    if (!authModalOpen) {
+      setLocalError(null);
+      setSuccessMsg(null);
+    }
+  }, [authModalOpen]);
+
   if (!authModalOpen) return null;
 
   const resetMessages = () => {
     setLocalError(null);
     setSuccessMsg(null);
+    clearAuthError();
   };
 
   const handleGoogleContinue = async () => {
@@ -270,7 +279,17 @@ export function AuthModal() {
         <div className="p-5 sm:p-6 space-y-4">
           {(localError || authError) && (
             <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-3.5 py-2.5 space-y-2">
-              <p>{localError || authError}</p>
+              <div className="flex items-start justify-between gap-2">
+                <p>{localError || authError}</p>
+                <button
+                  type="button"
+                  onClick={resetMessages}
+                  aria-label="Dismiss sign-in error"
+                  className="p-0.5 rounded hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
               {(localError || authError || '').includes('Authorized domains') && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
@@ -316,8 +335,8 @@ export function AuthModal() {
           {tab === 'google' && (
             <div className="space-y-4">
               <p className="text-xs text-[#786259] dark:text-[#C9B7AE] leading-relaxed">
-                Sign in with your Google account in 1 tap to sync orders, open Seller Studio, or
-                unlock the Admin Dashboard (required for Primary Admin &amp; invited Sub-Admins).
+                Sign in with your Google account in 1 tap to sync your saved orders, delivery updates,
+                and invoices across devices.
               </p>
 
               <button
@@ -344,7 +363,7 @@ export function AuthModal() {
                     Optional: Add 6-digit OTP step for secure access
                   </strong>
                   <span className="text-[#786259] dark:text-[#C9B7AE]">
-                    Recommended for Admin or Studio changes; leave unchecked for instant login.
+                    Recommended for extra account security; leave unchecked for instant login.
                   </span>
                 </span>
               </label>

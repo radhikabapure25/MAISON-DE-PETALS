@@ -16,8 +16,14 @@ import {
   validateSandboxCardInput,
 } from './paymentRails';
 import { calculateSaturdayDiscountInr, evaluateSaturdayOffer } from './saturdayOffers';
+import {
+  isValidIndianCoordinates,
+  nearestIndiaHubForCoordinates,
+  roundCoord,
+} from './addressAndMedia';
 import type {
   CartLineItem,
+  DeliveryAddress,
   FulfillmentEvaluation,
   MapsGroundingResult,
   PaymentMethod,
@@ -125,26 +131,45 @@ async function callBackendJson<T>(
     return { source: 'fallback' };
   }
 
+  const resolvedUrl = resolveApiUrl(path);
   try {
-    const res = await fetch(resolveApiUrl(path), init);
-    const parsed = await parseJsonResponseSafely<T & { error?: string }>(res);
+    const res = await fetch(resolvedUrl, init);
+    const parsed = await parseJsonResponseSafely<T & { error?: string; code?: string }>(res);
     if (!parsed.isJson) {
-      // Static hosting returned HTML (404.html / index.html) — switch cleanly to client engine
+      // Static hosting returned HTML (404.html / index.html) — log diagnostic and switch cleanly to client engine
+      console.log('[Maison API] Non-JSON/HTML response received — switching to zero-billing client engine:', {
+        endpoint: resolvedUrl,
+        status: res.status,
+        contentType: res.headers.get('content-type'),
+      });
       cachedApiAvailable = false;
       return { source: 'fallback' };
     }
     cachedApiAvailable = true;
     if (!res.ok) {
+      const errorMsg = parsed.data?.error || `Request failed (${res.status})`;
+      console.error('[Maison API Error]', {
+        endpoint: resolvedUrl,
+        method: init?.method || 'GET',
+        status: res.status,
+        code: parsed.data?.code,
+        error: errorMsg,
+      });
       return {
         source: 'backend',
         ok: false,
         status: res.status,
-        error: parsed.data?.error || `Request failed (${res.status})`,
+        error: errorMsg,
         data: parsed.data as unknown as Record<string, unknown>,
       };
     }
     return { source: 'backend', ok: true, data: parsed.data };
-  } catch {
+  } catch (err) {
+    console.error('[Maison API Network Error]', {
+      endpoint: resolvedUrl,
+      method: init?.method || 'GET',
+      message: err instanceof Error ? err.message : String(err),
+    });
     // Network unreachable or CORS/static offline
     return { source: 'fallback' };
   }
@@ -202,6 +227,7 @@ export interface CheckoutPayloadInput {
   paymentMethod: PaymentMethod;
   saturdayPreview?: boolean;
   policy?: StorePolicy;
+  deliveryAddress?: DeliveryAddress;
   items: CartLineItem[];
 }
 
@@ -335,6 +361,20 @@ export async function validateCheckoutOrder(
   };
 }
 
+export async function fetchPaymentGatewayStatus(): Promise<{
+  mode: 'live' | 'sandbox';
+  backendReachable: boolean;
+}> {
+  const backend = await callBackendJson<{ mode?: 'live' | 'sandbox' }>('/api/payments/config');
+  if (backend.source === 'backend' && backend.ok) {
+    return {
+      mode: backend.data.mode === 'live' ? 'live' : 'sandbox',
+      backendReachable: true,
+    };
+  }
+  return { mode: 'sandbox', backendReachable: false };
+}
+
 export async function createPaymentOrder(
   payload: CheckoutPayloadInput
 ): Promise<{ ok: true; data: PaymentOrderCreateResult } | { ok: false; error: string }> {
@@ -344,7 +384,18 @@ export async function createPaymentOrder(
     body: JSON.stringify(payload),
   });
   if (backend.source === 'backend') {
-    return backend.ok ? { ok: true, data: backend.data } : { ok: false, error: backend.error };
+    if (backend.ok) return { ok: true, data: backend.data };
+    // Only return hard backend error for genuine 4xx validation failures (bad PIN, COD blocked, etc.).
+    // If backend returns 502/503 (e.g. Razorpay keys missing/failing), log the exact error and fall back to verified sandbox checkout.
+    if (backend.status >= 400 && backend.status < 500) {
+      return { ok: false, error: backend.error };
+    }
+    console.error('[Razorpay API Key / Gateway Fallback]', {
+      endpoint: '/api/payments/create-order',
+      status: backend.status,
+      error: backend.error,
+      action: 'Falling back to sandbox checkout engine',
+    });
   }
 
   const local = evaluateCheckoutLocally(payload);
@@ -407,13 +458,16 @@ export interface VerifyPaymentResult {
 export async function verifyPaymentOrder(
   payload: VerifyPaymentInput
 ): Promise<{ ok: true; data: VerifyPaymentResult } | { ok: false; error: string }> {
-  const backend = await callBackendJson<VerifyPaymentResult>('/api/payments/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (backend.source === 'backend') {
-    return backend.ok ? { ok: true, data: backend.data } : { ok: false, error: backend.error };
+  // If this order was created by the client sandbox engine, verify it directly without hitting backend
+  if (!staticPendingPayments.has(payload.razorpayOrderId)) {
+    const backend = await callBackendJson<VerifyPaymentResult>('/api/payments/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (backend.source === 'backend') {
+      return backend.ok ? { ok: true, data: backend.data } : { ok: false, error: backend.error };
+    }
   }
 
   const pending = staticPendingPayments.get(payload.razorpayOrderId);
@@ -723,7 +777,69 @@ export async function fetchMapsConfigKey(): Promise<string> {
   if (backend.source === 'backend' && backend.ok && backend.data.apiKey) {
     return String(backend.data.apiKey);
   }
+  console.log('[Google Maps API Diagnostic]', {
+    endpoint: '/api/maps/config',
+    keyPresent: false,
+    action: 'Using zero-billing interactive India Studio Atlas fallback',
+  });
   return '';
+}
+
+export interface ReverseGeocodeResult {
+  source: 'google_geocoding' | 'india_hub_fallback';
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+  streetArea: string;
+  locality: string;
+  city: string;
+  state: string;
+  pincode: string;
+  landmarkHint?: string;
+}
+
+export async function reverseGeocodeCoordinates(
+  lat: number,
+  lng: number
+): Promise<{ ok: true; data: ReverseGeocodeResult } | { ok: false; error: string }> {
+  if (!isValidIndianCoordinates(lat, lng)) {
+    return {
+      ok: false,
+      error: 'Pin must be located within Indian delivery boundaries.',
+    };
+  }
+  const safeLat = roundCoord(lat);
+  const safeLng = roundCoord(lng);
+
+  const backend = await callBackendJson<ReverseGeocodeResult>('/api/maps/reverse-geocode', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lat: safeLat, lng: safeLng }),
+  });
+
+  if (backend.source === 'backend') {
+    if (backend.ok) return { ok: true, data: backend.data };
+    if (backend.status >= 400 && backend.status < 500 && backend.status !== 429) {
+      return { ok: false, error: backend.error };
+    }
+  }
+
+  const hub = nearestIndiaHubForCoordinates(safeLat, safeLng);
+  return {
+    ok: true,
+    data: {
+      source: 'india_hub_fallback',
+      lat: safeLat,
+      lng: safeLng,
+      formattedAddress: `Pinned near ${hub.locality}, ${hub.city}, ${hub.state} ${hub.defaultPincode} (${safeLat.toFixed(5)}, ${safeLng.toFixed(5)})`,
+      streetArea: `${hub.locality} Main Road`,
+      locality: hub.locality,
+      city: hub.city,
+      state: hub.state,
+      pincode: hub.defaultPincode,
+      landmarkHint: `Near ${hub.locality}`,
+    },
+  };
 }
 
 const CURATED_CITY_GUIDES: Record<
@@ -823,8 +939,14 @@ export async function fetchLocalCraftGuide(input: {
       backend.status === 429 ||
       String((backend.data?.error as { status?: string } | undefined)?.status || '') ===
         'RESOURCE_EXHAUSTED';
-    // Even if backend Gemini key is unset (503), gracefully return curated guide!
-    if (backend.status === 503 || isQuota) {
+    console.error('[Google Maps / Gemini Grounding API Error]', {
+      endpoint: '/api/maps/grounding',
+      status: backend.status,
+      quotaExceeded: isQuota,
+      error: backend.error,
+    });
+    // Even if backend Gemini key is unset (503) or failing (502/429), gracefully return curated guide!
+    if (backend.status === 503 || backend.status === 502 || isQuota) {
       return {
         ok: true,
         data: buildLocalCraftGuide(input.query, input.city),

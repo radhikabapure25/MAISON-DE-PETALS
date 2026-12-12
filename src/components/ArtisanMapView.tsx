@@ -336,6 +336,11 @@ function InteractiveMapContent({
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : String(err);
+        console.error('[Google Maps Places API Error]', {
+          city: selectedCity,
+          query: searchQuery,
+          message: msg,
+        });
         if (
           msg.includes('OVER_QUERY_LIMIT') ||
           msg.includes('RESOURCE_EXHAUSTED') ||
@@ -554,6 +559,10 @@ export function ArtisanMapView({
     const w = window as Window & { gm_authFailure?: () => void };
     const prevAuthFailure = w.gm_authFailure;
     w.gm_authFailure = () => {
+      console.error('[Google Maps JS API Key / Auth Failure]', {
+        reason: 'Google Maps JavaScript API key rejected, expired, referrer-blocked, or billing/quota disabled (gm_authFailure).',
+        action: 'Switching automatically to zero-billing Studio Atlas',
+      });
       window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
       setWorkingMode('atlas');
     };
@@ -602,11 +611,16 @@ export function ArtisanMapView({
     try {
       const result = await checkPincodeServiceability(cleaned, 500);
       if (!result.ok) {
+        console.error('[Logistics PIN API Error]', { pincode: cleaned, error: result.error });
         setPinError(result.error || 'Could not check PIN serviceability right now.');
         return;
       }
       onPincodeChecked(cleaned, result.data);
-    } catch {
+    } catch (err) {
+      console.error('[Logistics PIN API Exception]', {
+        pincode: cleaned,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setPinError('Could not check courier ETA right now.');
     } finally {
       setPinLoading(false);
@@ -649,14 +663,27 @@ export function ArtisanMapView({
         latLng: { latitude: pt.lat, longitude: pt.lng },
       });
       if (!result.ok) {
+        console.error('[Gemini Maps Grounding API Error]', {
+          query: q,
+          city: customCity ?? selectedCity,
+          error: result.error,
+        });
         setGuideError(result.error || 'Unable to load the local craft guide right now.');
         return;
       }
       if (result.quotaExceeded) {
+        console.error('[Gemini Maps Grounding Quota Exceeded]', {
+          query: q,
+          city: customCity ?? selectedCity,
+        });
         window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
       }
       setGuideResult(result.data);
-    } catch {
+    } catch (err) {
+      console.error('[Gemini Maps Grounding Exception]', {
+        query: q,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setGuideError('Unable to load the local craft guide right now.');
     } finally {
       setGuideLoading(false);
@@ -918,7 +945,12 @@ export function ArtisanMapView({
                     Connecting to Google Maps Platform…
                   </div>
                 ) : mapsApiKey ? (
-                  <APIProvider apiKey={mapsApiKey} language="en" region="IN">
+                  <APIProvider
+                    apiKey={mapsApiKey}
+                    language="en"
+                    region="IN"
+                    onError={(err) => console.error('[Google Maps APIProvider Error]', err)}
+                  >
                     <InteractiveMapContent
                       center={center}
                       zoom={zoom}

@@ -87,6 +87,11 @@ export function PaymentGatewayModal({
         bankName: selectedRail === 'NETBANKING' ? bankName : undefined,
       });
       if (!result.ok) {
+        console.error('[Payment Gateway Verify Error]', {
+          orderNumber: session.orderNumber,
+          paymentRail: selectedRail,
+          error: result.error,
+        });
         setError(result.error || 'Payment verification failed. Please check your details.');
         return;
       }
@@ -97,6 +102,11 @@ export function PaymentGatewayModal({
         orderNumber: String(result.data.orderNumber || session.orderNumber),
       });
     } catch (err) {
+      console.error('[Payment Gateway Verify Exception]', {
+        orderNumber: session.orderNumber,
+        paymentRail: selectedRail,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setError(err instanceof Error ? err.message : 'Network error during payment verification.');
     } finally {
       setPaying(false);

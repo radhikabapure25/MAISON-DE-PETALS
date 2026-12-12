@@ -22,6 +22,7 @@ import { ScrollProgressThread } from './components/HandDrawnArt';
 import { evaluateSaturdayOffer } from './domain/saturdayOffers';
 import { applyRouteSeo } from './domain/seo';
 import { checkPincodeServiceability } from './domain/apiClient';
+import { mergeCatalogWithAdminProducts } from './domain/orderTracking';
 import type { CartLineItem, PinCodeServiceability, Product } from './domain/types';
 
 type ActiveRoute =
@@ -71,6 +72,7 @@ function MaisonDePetalsAppShell() {
     profile,
     sellerProducts,
     openAuthModal,
+    clearAuthError,
     setActiveWorkspaceRole,
   } = useAuth();
   const initialHash = useMemo(() => parseInitialHash(), []);
@@ -87,7 +89,8 @@ function MaisonDePetalsAppShell() {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
     applyRouteSeo(route, legalTab);
-  }, [route, legalTab]);
+    clearAuthError();
+  }, [route, legalTab, clearAuthError]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -176,15 +179,11 @@ function MaisonDePetalsAppShell() {
     [clockTick, previewSaturday]
   );
 
-  // Combine curated catalog + live active Firestore seller/admin-published SKUs
-  const allProducts = useMemo(() => {
-    const existingIds = new Set(INITIAL_CATALOG.map((p) => p.id));
-    const merged = [...INITIAL_CATALOG];
-    for (const sp of sellerProducts) {
-      if (sp.active !== false && !existingIds.has(sp.id)) merged.unshift(sp);
-    }
-    return merged;
-  }, [sellerProducts]);
+  // Combine built-in catalog + live Admin/Seller edits, hides, and newly created SKUs
+  const allProducts = useMemo(
+    () => mergeCatalogWithAdminProducts(INITIAL_CATALOG, sellerProducts),
+    [sellerProducts]
+  );
 
   const handleOpenProductBySlug = (slug: string) => {
     const match = allProducts.find((p) => p.slug === slug);
@@ -711,6 +710,7 @@ function MaisonDePetalsAppShell() {
       <CartDrawer
         open={cartOpen}
         items={cartItems}
+        catalogProducts={allProducts}
         pincode={pincode}
         pinInfo={pinInfo}
         onPincodeChecked={(pin, info) => {
@@ -721,6 +721,8 @@ function MaisonDePetalsAppShell() {
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
         onClearCart={() => setCartItems([])}
+        onQuickAddProduct={handleQuickAdd}
+        onInspectProduct={(product) => setSelectedProduct(product)}
         onOpenWorkspace={() => setRoute('workspace')}
         saturdayOffer={saturdayOffer}
       />

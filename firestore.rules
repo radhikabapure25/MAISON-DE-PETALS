@@ -33,20 +33,13 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Primary Owner Admin: strictly locked to verified bapureradhika6@gmail.com
+    // Primary Owner Admin: strictly locked to Google-verified bapureradhika6@gmail.com ONLY
     function isPrimaryAdmin() {
-      return isVerified() && request.auth.token.email == 'bapureradhika6@gmail.com';
-    }
-
-    // Up to 10 Google-authenticated Sub-Admins registered by Primary Owner Admin in /adminTeam/registry
-    function isSubAdmin() {
-      return isGoogleSignIn()
-        && exists(/databases/$(database)/documents/adminTeam/registry)
-        && request.auth.token.email in get(/databases/$(database)/documents/adminTeam/registry).data.activeEmails;
+      return isGoogleSignIn() && request.auth.token.email == 'bapureradhika6@gmail.com';
     }
 
     function isAdmin() {
-      return isPrimaryAdmin() || isSubAdmin();
+      return isPrimaryAdmin();
     }
 
     function isApprovedSeller() {
@@ -72,6 +65,74 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isSafeImageUrl(url) {
+      return url is string
+        && url.size() >= 5
+        && url.size() <= 500
+        && url.matches('^(https://|/src/assets/|/assets/|\\./assets/|src/assets/|assets/)[^\\s<>"\'`\\\\]+$');
+    }
+
+    function isValidGalleryList(list) {
+      return list is list
+        && list.size() <= 5
+        && (list.size() < 1 || isSafeImageUrl(list[0]))
+        && (list.size() < 2 || isSafeImageUrl(list[1]))
+        && (list.size() < 3 || isSafeImageUrl(list[2]))
+        && (list.size() < 4 || isSafeImageUrl(list[3]))
+        && (list.size() < 5 || isSafeImageUrl(list[4]));
+    }
+
+    function isValidDeliveryAddressCore(addr) {
+      return addr.recipientName is string && addr.recipientName.size() >= 2 && addr.recipientName.size() <= 100
+        && addr.phone is string && addr.phone.size() == 10 && addr.phone.matches('^[6-9][0-9]{9}$')
+        && (!('alternatePhone' in addr) || (addr.alternatePhone is string && addr.alternatePhone.size() == 10 && addr.alternatePhone.matches('^[6-9][0-9]{9}$')))
+        && addr.addressType is string && addr.addressType in ['HOME', 'WORK', 'OTHER']
+        && addr.flatOrHouse is string && addr.flatOrHouse.size() >= 2 && addr.flatOrHouse.size() <= 120
+        && addr.streetArea is string && addr.streetArea.size() >= 3 && addr.streetArea.size() <= 140
+        && addr.landmark is string && addr.landmark.size() >= 3 && addr.landmark.size() <= 120
+        && addr.locality is string && addr.locality.size() >= 2 && addr.locality.size() <= 100
+        && addr.city is string && addr.city.size() >= 2 && addr.city.size() <= 80
+        && addr.state is string && addr.state.size() >= 2 && addr.state.size() <= 80
+        && addr.pincode is string && addr.pincode.size() == 6 && addr.pincode.matches('^[1-9][0-9]{5}$')
+        && (!('deliveryInstructions' in addr) || (addr.deliveryInstructions is string && addr.deliveryInstructions.size() <= 200))
+        && addr.lat is number && addr.lat >= 6.0 && addr.lat <= 38.0
+        && addr.lng is number && addr.lng >= 67.0 && addr.lng <= 98.0
+        && addr.pinSource is string && addr.pinSource in ['GPS', 'MAP_PIN', 'PINCODE_CENTER']
+        && (!('formattedPinAddress' in addr) || (addr.formattedPinAddress is string && addr.formattedPinAddress.size() <= 240));
+    }
+
+    function isValidDeliveryAddressMap(addr) {
+      return addr is map
+        && addr.keys().hasAll([
+          'recipientName', 'phone', 'addressType', 'flatOrHouse', 'streetArea',
+          'landmark', 'locality', 'city', 'state', 'pincode', 'lat', 'lng', 'pinSource'
+        ])
+        && addr.keys().hasOnly([
+          'recipientName', 'phone', 'alternatePhone', 'addressType', 'flatOrHouse', 'streetArea',
+          'landmark', 'locality', 'city', 'state', 'pincode', 'deliveryInstructions',
+          'lat', 'lng', 'pinSource', 'formattedPinAddress'
+        ])
+        && isValidDeliveryAddressCore(addr);
+    }
+
+    function isValidSavedAddress(data, addressId) {
+      return data.keys().hasAll([
+          'id', 'recipientName', 'phone', 'addressType', 'flatOrHouse', 'streetArea',
+          'landmark', 'locality', 'city', 'state', 'pincode', 'lat', 'lng', 'pinSource',
+          'isDefault', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'recipientName', 'phone', 'alternatePhone', 'addressType', 'flatOrHouse', 'streetArea',
+          'landmark', 'locality', 'city', 'state', 'pincode', 'deliveryInstructions',
+          'lat', 'lng', 'pinSource', 'formattedPinAddress', 'isDefault', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == addressId && isValidId(data.id)
+        && isValidDeliveryAddressCore(data)
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidProduct(data, productId) {
       return data.keys().hasAll([
           'id', 'sellerId', 'sellerName', 'title', 'category', 'priceInr',
@@ -79,14 +140,27 @@ service cloud.firestore {
           'isCustomizable', 'stockQty', 'active', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'sellerId', 'sellerName', 'title', 'category', 'priceInr',
-          'fulfillmentType', 'craftingLeadDays', 'giftBoxEligible', 'giftBoxSizeSlot',
-          'isCustomizable', 'stockQty', 'active', 'createdAt', 'updatedAt'
+          'id', 'sellerId', 'sellerName', 'title', 'subtitle', 'description',
+          'imageUrl', 'galleryImages', 'variantLabel', 'weightGrams', 'pickupPincode',
+          'material', 'dimensions', 'careInstructions',
+          'category', 'priceInr', 'fulfillmentType', 'craftingLeadDays',
+          'giftBoxEligible', 'giftBoxSizeSlot', 'isCustomizable', 'stockQty', 'active',
+          'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == productId && isValidId(data.id)
         && data.sellerId is string && isValidId(data.sellerId)
         && data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 100
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 180))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 800))
+        && (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl))
+        && (!('galleryImages' in data) || isValidGalleryList(data.galleryImages))
+        && (!('variantLabel' in data) || (data.variantLabel is string && data.variantLabel.size() >= 1 && data.variantLabel.size() <= 60))
+        && (!('weightGrams' in data) || (data.weightGrams is number && data.weightGrams >= 20 && data.weightGrams <= 25000))
+        && (!('pickupPincode' in data) || (data.pickupPincode is string && data.pickupPincode.size() == 6 && data.pickupPincode.matches('^[1-9][0-9]{5}$')))
+        && (!('material' in data) || (data.material is string && data.material.size() <= 140))
+        && (!('dimensions' in data) || (data.dimensions is string && data.dimensions.size() <= 120))
+        && (!('careInstructions' in data) || (data.careInstructions is string && data.careInstructions.size() <= 220))
         && data.category is string && data.category in ['Bouquets', 'Crochet', 'Ceramics & Candles', 'Hampers', 'Keepsakes']
         && data.priceInr is number && data.priceInr >= 49 && data.priceInr <= 500000
         && data.fulfillmentType is string && data.fulfillmentType in ['READY_TO_SHIP', 'MADE_TO_ORDER']
@@ -108,8 +182,8 @@ service cloud.firestore {
           'sellerIds', 'estimatedDeliveryText', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'orderNumber', 'customerId', 'customerName', 'destPincode', 'shippingMode',
-          'hasCustomizableItems', 'codEligible', 'paymentMethod', 'totalInr',
+          'orderNumber', 'customerId', 'customerName', 'destPincode', 'deliveryAddress',
+          'shippingMode', 'hasCustomizableItems', 'codEligible', 'paymentMethod', 'totalInr',
           'upfrontPaidInr', 'codBalanceInr', 'itemCount', 'itemSummary',
           'sellerIds', 'estimatedDeliveryText', 'status', 'createdAt', 'updatedAt'
         ])
@@ -117,6 +191,7 @@ service cloud.firestore {
         && data.customerId is string && isValidId(data.customerId)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
         && data.destPincode is string && data.destPincode.size() == 6 && data.destPincode.matches('^[1-9][0-9]{5}$')
+        && (!('deliveryAddress' in data) || isValidDeliveryAddressMap(data.deliveryAddress))
         && data.shippingMode is string && data.shippingMode in ['CONSOLIDATED', 'SPLIT']
         && data.hasCustomizableItems is bool
         && data.codEligible is bool
@@ -167,46 +242,9 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidSubAdminRegistry(data, docId) {
-      return docId == 'registry'
-        && data.keys().hasAll(['activeEmails', 'members', 'maxSubAdmins', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['activeEmails', 'members', 'maxSubAdmins', 'updatedBy', 'updatedAt'])
-        && data.maxSubAdmins is number && data.maxSubAdmins == 10
-        && data.updatedBy is string && data.updatedBy == 'bapureradhika6@gmail.com'
-        && data.activeEmails is list
-        && data.activeEmails.size() <= 10
-        && (data.activeEmails.size() == 0 || (data.activeEmails[0] is string && data.activeEmails[0].size() >= 3 && data.activeEmails[0].size() <= 180))
-        && data.members is list
-        && data.members.size() <= 10
-        && (data.members.size() == 0 || (
-          data.members[0] is map
-          && data.members[0].keys().hasAll(['id', 'email', 'displayName', 'roleLabel', 'active', 'addedBy', 'addedAtIso'])
-          && data.members[0].keys().hasOnly(['id', 'email', 'displayName', 'roleLabel', 'active', 'addedBy', 'addedAtIso'])
-          && data.members[0].id is string && data.members[0].id.size() >= 1 && data.members[0].id.size() <= 64
-          && data.members[0].email is string && data.members[0].email.size() >= 3 && data.members[0].email.size() <= 180
-          && data.members[0].displayName is string && data.members[0].displayName.size() >= 1 && data.members[0].displayName.size() <= 100
-          && data.members[0].roleLabel is string && data.members[0].roleLabel.size() >= 1 && data.members[0].roleLabel.size() <= 60
-          && data.members[0].active is bool
-          && data.members[0].addedBy is string && data.members[0].addedBy == 'bapureradhika6@gmail.com'
-          && data.members[0].addedAtIso is string && data.members[0].addedAtIso.size() >= 8 && data.members[0].addedAtIso.size() <= 40
-        ))
-        && data.updatedAt is timestamp;
-    }
-
-    // --- Collection: /adminTeam/{docId} (Up to 10 Google Sub-Admins, PII Isolated) ---
+    // --- Collection: /adminTeam/{docId} (Deprecated / Locked — Sole Admin is bapureradhika6@gmail.com) ---
     match /adminTeam/{docId} {
-      allow get: if isValidId(docId)
-        && docId == 'registry'
-        && (
-          isPrimaryAdmin() ||
-          (isGoogleSignIn() && resource != null && request.auth.token.email in resource.data.activeEmails)
-        );
-      allow list: if false;
-      allow create, update: if isPrimaryAdmin()
-        && isValidId(docId)
-        && isValidSubAdminRegistry(incoming(), docId)
-        && incoming().updatedAt == request.time;
-      allow delete: if false;
+      allow read, write: if false;
     }
 
     // --- Collection: /users/{userId} (PII Isolated) ---
@@ -238,11 +276,6 @@ service cloud.firestore {
             && (userId == request.auth.uid || !('ADMIN' in incoming().roles))
           ) ||
           (
-            isSubAdmin()
-            && existing().email != 'bapureradhika6@gmail.com'
-            && (userId == request.auth.uid || !('ADMIN' in incoming().roles))
-          ) ||
-          (
             request.auth.uid == userId
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sellerStudioName', 'pickupPincode', 'updatedAt'])
           )
@@ -252,12 +285,41 @@ service cloud.firestore {
         && isValidId(userId)
         && userId != request.auth.uid
         && existing().email != 'bapureradhika6@gmail.com';
+
+      // --- Subcollection: /users/{userId}/addresses/{addressId} (PII Isolated) ---
+      match /addresses/{addressId} {
+        allow get, list: if isSignedIn()
+          && isValidId(userId)
+          && (request.auth.uid == userId || isAdmin());
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(addressId)
+          && (request.auth.uid == userId || isAdmin())
+          && isValidSavedAddress(incoming(), addressId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(addressId)
+          && (request.auth.uid == userId || isAdmin())
+          && isValidSavedAddress(incoming(), addressId)
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(addressId)
+          && (request.auth.uid == userId || isAdmin());
+      }
     }
 
     // --- Collection: /products/{productId} ---
     match /products/{productId} {
       allow get: if isValidId(productId);
-      allow list: if resource.data.active == true || (isSignedIn() && resource.data.sellerId == request.auth.uid) || isAdmin();
+      allow list: if resource.data.active in [true, false] || (isSignedIn() && resource.data.sellerId == request.auth.uid) || isAdmin();
 
       allow create: if isVerified()
         && isValidId(productId)
@@ -282,9 +344,11 @@ service cloud.firestore {
             existing().sellerId == request.auth.uid
             && isApprovedSeller()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'priceInr', 'fulfillmentType', 'craftingLeadDays',
-              'giftBoxEligible', 'giftBoxSizeSlot', 'isCustomizable',
-              'stockQty', 'active', 'updatedAt'
+              'title', 'subtitle', 'description', 'imageUrl', 'galleryImages',
+              'variantLabel', 'weightGrams', 'pickupPincode', 'material',
+              'dimensions', 'careInstructions', 'priceInr', 'fulfillmentType',
+              'craftingLeadDays', 'giftBoxEligible', 'giftBoxSizeSlot',
+              'isCustomizable', 'stockQty', 'active', 'updatedAt'
             ])
           )
         );

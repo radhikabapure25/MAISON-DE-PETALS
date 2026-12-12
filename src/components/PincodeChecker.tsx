@@ -43,11 +43,16 @@ export function PincodeChecker({
     try {
       const result = await checkPincodeServiceability(cleaned, weightGrams);
       if (!result.ok) {
+        console.error('[PIN Serviceability API Error]', { pincode: cleaned, error: result.error });
         setError(result.error || 'Could not check this PIN code.');
         return;
       }
       onPincodeChecked(cleaned, result.data);
-    } catch {
+    } catch (err) {
+      console.error('[PIN Serviceability API Exception]', {
+        pincode: cleaned,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setError('Could not check delivery right now. Please try again.');
     } finally {
       setLoading(false);

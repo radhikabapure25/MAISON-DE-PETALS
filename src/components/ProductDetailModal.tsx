@@ -43,6 +43,13 @@ export function ProductDetailModal({
   useEffect(() => {
     setVariantId(product?.variants[0]?.id ?? '');
     setRibbonColor(product?.customizationSchema.ribbonColors?.[0] ?? '');
+    setEngravingText('');
+    setGiftNote('');
+    setPhotoName(undefined);
+    setPhotoPreview(undefined);
+    setPhotoVerified(false);
+    setPhotoError(null);
+    setUploadingPhoto(false);
   }, [product?.id]);
 
   useEffect(() => {
@@ -55,11 +62,6 @@ export function ProductDetailModal({
   }, [product, onClose]);
 
   if (!product) return null;
-
-  const gallery =
-    product.galleryImages && product.galleryImages.length > 0
-      ? product.galleryImages
-      : [product.imageUrl];
 
   const selectedVariant =
     product.variants.find((v) => v.id === variantId) ?? product.variants[0];
@@ -92,6 +94,11 @@ export function ProductDetailModal({
         headerBytes: bytes,
       });
       if (!result.ok) {
+        console.error('[Photo Validation API Error]', {
+          fileName: file.name,
+          sizeBytes: file.size,
+          error: result.error,
+        });
         setPhotoError(result.error || 'Please pick a real JPG, PNG, or WebP photo.');
         setPhotoName(undefined);
         setPhotoPreview(undefined);
@@ -107,7 +114,11 @@ export function ProductDetailModal({
         }
       };
       reader.readAsDataURL(file);
-    } catch {
+    } catch (err) {
+      console.error('[Photo Validation Exception]', {
+        fileName: file.name,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setPhotoError('Could not check your photo. Please try again.');
     } finally {
       setUploadingPhoto(false);
@@ -178,34 +189,48 @@ export function ProductDetailModal({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 overflow-y-auto flex-1">
-          {/* Left Interactive Image Studio, Variations & Subtle Vendor Details */}
+          {/* Left Flipkart-Style Read-Only Image Gallery & Studio Provenance */}
           <div className="md:col-span-5 bg-[#F4ECE4] dark:bg-[#2A211D] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <ProductImageStudio
-              productId={product.id}
-              productTitle={product.title}
-              galleryImages={gallery}
-              onSelectVariationNote={
-                product.isCustomizable && product.customizationSchema.allowGiftNote
-                  ? (variationLabel) => {
-                      const prefix = `Preferred look: ${variationLabel}`;
-                      setGiftNote((prev) => {
-                        const clean = prev.replace(/^Preferred look:[^·\n]*(?:·\s*)?/i, '').trim();
-                        return clean ? `${prefix} · ${clean}`.slice(0, product.customizationSchema.maxGiftNoteChars ?? 140) : prefix;
-                      });
-                    }
-                  : undefined
-              }
-            />
+            <ProductImageStudio product={product} />
 
             <div className="space-y-3">
               <div className="text-xs text-[#786259] dark:text-[#C9B7AE] space-y-2">
                 <p className="font-medium text-[#4A3731] dark:text-[#F9F2EC]">About This Treasure</p>
                 <p>{product.description}</p>
+                {(product.material || product.dimensions || product.careInstructions) && (
+                  <dl className="pt-2 border-t border-[#E8DDD3] dark:border-[#3D312C] space-y-1 text-[11px]">
+                    {product.material && (
+                      <div className="flex gap-1.5">
+                        <dt className="font-semibold text-[#5C453D] dark:text-[#E5C9BC] shrink-0">
+                          Materials:
+                        </dt>
+                        <dd>{product.material}</dd>
+                      </div>
+                    )}
+                    {product.dimensions && (
+                      <div className="flex gap-1.5">
+                        <dt className="font-semibold text-[#5C453D] dark:text-[#E5C9BC] shrink-0">
+                          Dimensions:
+                        </dt>
+                        <dd>{product.dimensions}</dd>
+                      </div>
+                    )}
+                    {product.careInstructions && (
+                      <div className="flex gap-1.5">
+                        <dt className="font-semibold text-[#5C453D] dark:text-[#E5C9BC] shrink-0">
+                          Care:
+                        </dt>
+                        <dd>{product.careInstructions}</dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
                 <p className="font-mono text-[11px] text-[#8B6D62] dark:text-[#D6B8AA]">
                   Time to make:{' '}
                   {product.fulfillmentType === 'READY_TO_SHIP'
                     ? 'Ready now (ships in 1 day)'
-                    : `Handmade for you (${product.craftingLeadDays} days)`}
+                    : `Handmade for you (${product.craftingLeadDays} days)`}{' '}
+                  · {selectedVariant.weightGrams}g parcel
                 </p>
               </div>
 
@@ -238,15 +263,37 @@ export function ProductDetailModal({
           {/* Right Contiguous Purchase Module */}
           <form onSubmit={handleSubmit} className="md:col-span-7 p-6 space-y-5">
             <div>
-              <h2 className="font-display text-2xl font-semibold text-[#4A3731] dark:text-[#F9F2EC] mb-1">
+              <h2 className="font-display text-2xl font-semibold text-[#4A3731] dark:text-[#F9F2EC] mb-0.5">
                 {product.title}
               </h2>
-              <p className="font-mono text-xl font-semibold tabular-nums text-[#8B6D62] dark:text-[#E5C9BC]">
-                {formatInr(selectedVariant.priceInr)}
-                <span className="text-xs font-sans font-normal text-[#786259] dark:text-[#C9B7AE] ml-2">
-                  All taxes included
+              {product.subtitle && (
+                <p className="text-xs text-[#786259] dark:text-[#C9B7AE] mb-1.5">
+                  {product.subtitle}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <p className="font-mono text-xl font-semibold tabular-nums text-[#8B6D62] dark:text-[#E5C9BC]">
+                  {formatInr(selectedVariant.priceInr)}
+                  <span className="text-xs font-sans font-normal text-[#786259] dark:text-[#C9B7AE] ml-2">
+                    All taxes included
+                  </span>
+                </p>
+                <span
+                  className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+                    selectedVariant.stockQty > 5
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : selectedVariant.stockQty > 0
+                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                  }`}
+                >
+                  {selectedVariant.stockQty > 5
+                    ? `In stock (${selectedVariant.stockQty} available)`
+                    : selectedVariant.stockQty > 0
+                    ? `Only ${selectedVariant.stockQty} left in studio`
+                    : 'Currently out of stock'}
                 </span>
-              </p>
+              </div>
             </div>
 
             {/* Variants */}

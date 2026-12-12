@@ -20,14 +20,10 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
-import { DEFAULT_STORE_POLICY, IMG_BIRTHDAY_HAMPER } from '../domain/catalog';
+import { DEFAULT_STORE_POLICY, IMG_BIRTHDAY_HAMPER, INITIAL_CATALOG } from '../domain/catalog';
 import {
-  isActiveSubAdminEmail,
   isStrictAdminEmail,
-  MAX_SUB_ADMINS,
-  normalizeEmail,
   PRIMARY_ADMIN_EMAIL,
-  validateSubAdminAddition,
 } from '../domain/commerce';
 import {
   authLoginApi,
@@ -35,19 +31,100 @@ import {
   authSendOtpApi,
   authVerifyOtpApi,
 } from '../domain/apiClient';
+import {
+  sanitizeGalleryImages,
+  validateDeliveryAddress,
+  validateSafeImageUrl,
+} from '../domain/addressAndMedia';
 import type {
   CorporateQuoteRecord,
+  DeliveryAddress,
   OrderRecord,
   OrderStatus,
   Product,
   Role,
+  SavedAddressRecord,
   StorePolicy,
-  SubAdminRecord,
   UserProfileRecord,
 } from '../domain/types';
 
-const LOCAL_SUB_ADMINS_KEY = 'mdp_sub_admins_v1';
 const LOCAL_GUEST_ORDERS_KEY = 'mdp_guest_orders_v1';
+const LOCAL_ADMIN_PRODUCTS_KEY = 'mdp_admin_products_v1';
+const LOCAL_STORE_POLICY_KEY = 'mdp_store_policy_v1';
+const LOCAL_SAVED_ADDRESSES_KEY = 'mdp_saved_addresses_v1';
+
+function readLocalSavedAddresses(): SavedAddressRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SAVED_ADDRESSES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedAddressRecord[]).slice(0, 20) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalSavedAddresses(list: SavedAddressRecord[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_SAVED_ADDRESSES_KEY, JSON.stringify(list.slice(0, 20)));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function serializeDeliveryAddressForFirestore(addr?: DeliveryAddress): Record<string, unknown> | undefined {
+  if (!addr) return undefined;
+  const check = validateDeliveryAddress(addr);
+  if (!check.valid || !check.sanitized) return undefined;
+  const s = check.sanitized;
+  return {
+    recipientName: s.recipientName,
+    phone: s.phone,
+    ...(s.alternatePhone ? { alternatePhone: s.alternatePhone } : {}),
+    addressType: s.addressType,
+    flatOrHouse: s.flatOrHouse,
+    streetArea: s.streetArea,
+    landmark: s.landmark,
+    locality: s.locality,
+    city: s.city,
+    state: s.state,
+    pincode: s.pincode,
+    ...(s.deliveryInstructions ? { deliveryInstructions: s.deliveryInstructions } : {}),
+    lat: s.lat,
+    lng: s.lng,
+    pinSource: s.pinSource,
+    ...(s.formattedPinAddress ? { formattedPinAddress: s.formattedPinAddress } : {}),
+  };
+}
+
+function parseDeliveryAddressFromFirestore(raw: unknown): DeliveryAddress | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const check = validateDeliveryAddress({
+    recipientName: typeof r.recipientName === 'string' ? r.recipientName : '',
+    phone: typeof r.phone === 'string' ? r.phone : '',
+    alternatePhone: typeof r.alternatePhone === 'string' ? r.alternatePhone : undefined,
+    addressType: r.addressType === 'WORK' || r.addressType === 'OTHER' ? r.addressType : 'HOME',
+    flatOrHouse: typeof r.flatOrHouse === 'string' ? r.flatOrHouse : '',
+    streetArea: typeof r.streetArea === 'string' ? r.streetArea : '',
+    landmark: typeof r.landmark === 'string' ? r.landmark : '',
+    locality: typeof r.locality === 'string' ? r.locality : '',
+    city: typeof r.city === 'string' ? r.city : '',
+    state: typeof r.state === 'string' ? r.state : '',
+    pincode: typeof r.pincode === 'string' ? r.pincode : '',
+    deliveryInstructions:
+      typeof r.deliveryInstructions === 'string' ? r.deliveryInstructions : undefined,
+    lat: Number(r.lat),
+    lng: Number(r.lng),
+    pinSource:
+      r.pinSource === 'GPS' || r.pinSource === 'MAP_PIN' ? r.pinSource : 'PINCODE_CENTER',
+    formattedPinAddress:
+      typeof r.formattedPinAddress === 'string' ? r.formattedPinAddress : undefined,
+  });
+  return check.valid ? check.sanitized : undefined;
+}
 
 function readLocalGuestOrders(): OrderRecord[] {
   if (typeof window === 'undefined') return [];
@@ -70,54 +147,65 @@ function writeLocalGuestOrders(list: OrderRecord[]) {
   }
 }
 
-function readLocalSubAdmins(): SubAdminRecord[] {
+function readLocalAdminProducts(): Product[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(LOCAL_SUB_ADMINS_KEY);
+    const raw = window.localStorage.getItem(LOCAL_ADMIN_PRODUCTS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (m): m is SubAdminRecord =>
-          Boolean(m) &&
-          typeof m.id === 'string' &&
-          typeof m.email === 'string' &&
-          typeof m.displayName === 'string' &&
-          typeof m.roleLabel === 'string' &&
-          typeof m.active === 'boolean'
-      )
-      .slice(0, MAX_SUB_ADMINS);
+    return Array.isArray(parsed) ? (parsed as Product[]).slice(0, 100) : [];
   } catch {
     return [];
   }
 }
 
-function writeLocalSubAdmins(members: SubAdminRecord[]) {
+function writeLocalAdminProducts(list: Product[]) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(LOCAL_SUB_ADMINS_KEY, JSON.stringify(members.slice(0, MAX_SUB_ADMINS)));
+    window.localStorage.setItem(LOCAL_ADMIN_PRODUCTS_KEY, JSON.stringify(list.slice(0, 100)));
   } catch {
-    // Ignore storage quota issues in restricted contexts
+    // Ignore storage quota issues
   }
 }
 
-function parseRegistryMembers(raw: unknown): SubAdminRecord[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-    .map((item) => ({
-      id: String(item.id || ''),
-      email: normalizeEmail(String(item.email || '')),
-      displayName: String(item.displayName || '').slice(0, 100),
-      roleLabel: String(item.roleLabel || 'Store Sub-Admin').slice(0, 60),
-      active: Boolean(item.active),
-      addedBy: PRIMARY_ADMIN_EMAIL,
-      addedAtIso: String(item.addedAtIso || new Date().toISOString()),
-    }))
-    .filter((m) => m.id.length > 0 && m.email.length >= 3 && m.displayName.length > 0)
-    .slice(0, MAX_SUB_ADMINS);
+function readLocalStorePolicy(): StorePolicy {
+  if (typeof window === 'undefined') return DEFAULT_STORE_POLICY;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORE_POLICY_KEY);
+    if (!raw) return DEFAULT_STORE_POLICY;
+    const parsed = JSON.parse(raw) as Partial<StorePolicy>;
+    return {
+      allowHybridDeposit:
+        typeof parsed.allowHybridDeposit === 'boolean'
+          ? parsed.allowHybridDeposit
+          : DEFAULT_STORE_POLICY.allowHybridDeposit,
+      hybridMinOrderInr:
+        typeof parsed.hybridMinOrderInr === 'number'
+          ? parsed.hybridMinOrderInr
+          : DEFAULT_STORE_POLICY.hybridMinOrderInr,
+      hybridDepositPercent:
+        typeof parsed.hybridDepositPercent === 'number'
+          ? parsed.hybridDepositPercent
+          : DEFAULT_STORE_POLICY.hybridDepositPercent,
+      freeShippingThresholdInr:
+        typeof parsed.freeShippingThresholdInr === 'number'
+          ? parsed.freeShippingThresholdInr
+          : DEFAULT_STORE_POLICY.freeShippingThresholdInr,
+    };
+  } catch {
+    return DEFAULT_STORE_POLICY;
+  }
 }
+
+function writeLocalStorePolicy(policy: StorePolicy) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_STORE_POLICY_KEY, JSON.stringify(policy));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 
 export interface OtpChallengeResponse {
   ok: boolean;
@@ -142,15 +230,13 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isAdmin: boolean;
   isPrimaryAdmin: boolean;
-  isSubAdmin: boolean;
   isCloudAdminSynced: boolean;
-  subAdmins: SubAdminRecord[];
-  subAdminNotice: string | null;
   authMethod: 'google' | 'github' | 'credentials' | 'otp' | null;
   otpVerified: boolean;
   profile: UserProfileRecord | null;
   authReady: boolean;
   authError: string | null;
+  clearAuthError: () => void;
   authModalOpen: boolean;
   openAuthModal: () => void;
   closeAuthModal: () => void;
@@ -181,13 +267,30 @@ interface AuthContextValue {
   quotes: CorporateQuoteRecord[];
   sellerProducts: Product[];
   allUsers: UserProfileRecord[];
+  savedAddresses: SavedAddressRecord[];
   storePolicy: StorePolicy;
+  saveCustomerAddress: (
+    address: DeliveryAddress,
+    options?: { id?: string; isDefault?: boolean }
+  ) => Promise<SavedAddressRecord>;
+  deleteCustomerAddress: (addressId: string) => Promise<void>;
+  setDefaultCustomerAddress: (addressId: string) => Promise<void>;
   saveOrderToFirestore: (order: Omit<OrderRecord, 'id' | 'createdAtLabel'>) => Promise<OrderRecord>;
   updateOrderStatusInFirestore: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
   saveCorporateQuote: (quote: Omit<CorporateQuoteRecord, 'id' | 'requesterId' | 'status' | 'createdAtLabel'>) => Promise<void>;
   updateCorporateQuoteStatus: (quoteId: string, status: CorporateQuoteRecord['status']) => Promise<void>;
   createSellerProduct: (input: {
     title: string;
+    subtitle?: string;
+    description?: string;
+    imageUrl?: string;
+    galleryImages?: string[];
+    variantLabel?: string;
+    weightGrams?: number;
+    pickupPincode?: string;
+    material?: string;
+    dimensions?: string;
+    careInstructions?: string;
     category: Product['category'];
     priceInr: number;
     fulfillmentType: Product['fulfillmentType'];
@@ -201,6 +304,16 @@ interface AuthContextValue {
     productId: string,
     updates: {
       title: string;
+      subtitle?: string;
+      description?: string;
+      imageUrl?: string;
+      galleryImages?: string[];
+      variantLabel?: string;
+      weightGrams?: number;
+      pickupPincode?: string;
+      material?: string;
+      dimensions?: string;
+      careInstructions?: string;
       category: Product['category'];
       priceInr: number;
       fulfillmentType: Product['fulfillmentType'];
@@ -216,6 +329,7 @@ interface AuthContextValue {
   createAdminOrder: (input: {
     customerName: string;
     destPincode: string;
+    deliveryAddress?: DeliveryAddress;
     itemSummary: string;
     itemCount: number;
     totalInr: number;
@@ -261,9 +375,6 @@ interface AuthContextValue {
   updateStorePolicy: (policy: StorePolicy) => Promise<void>;
   approveSellerRole: (targetUid: string, approved: boolean) => Promise<void>;
   requestSellerOnboarding: (studioName: string, pickupPincode: string) => Promise<void>;
-  addSubAdmin: (input: { email: string; displayName: string; roleLabel?: string }) => Promise<void>;
-  toggleSubAdminActive: (subAdminId: string) => Promise<void>;
-  removeSubAdmin: (subAdminId: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -289,12 +400,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const [orders, setOrders] = useState<OrderRecord[]>(() => readLocalGuestOrders());
   const [quotes, setQuotes] = useState<CorporateQuoteRecord[]>([]);
-  const [sellerProducts, setSellerProducts] = useState<Product[]>([]);
+  const [sellerProducts, setSellerProducts] = useState<Product[]>(() => readLocalAdminProducts());
   const [allUsers, setAllUsers] = useState<UserProfileRecord[]>([]);
-  const [storePolicy, setStorePolicy] = useState<StorePolicy>(DEFAULT_STORE_POLICY);
-  const [subAdmins, setSubAdmins] = useState<SubAdminRecord[]>(() => readLocalSubAdmins());
-  const [isCloudSubAdmin, setIsCloudSubAdmin] = useState(false);
-  const [subAdminNotice, setSubAdminNotice] = useState<string | null>(null);
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddressRecord[]>(() =>
+    readLocalSavedAddresses()
+  );
+  const [storePolicy, setStorePolicy] = useState<StorePolicy>(() => readLocalStorePolicy());
 
   // Sync global store policy (publicly readable get on /storeConfig/policy)
   useEffect(() => {
@@ -311,8 +422,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
         }
       })
-      .catch(() => {
-        // Default policy remains active if doc not yet seeded
+      .catch((err) => {
+        console.error('[Firestore API Error · storeConfig/policy]', {
+          message: err instanceof Error ? err.message : String(err),
+          code: (err as { code?: string })?.code,
+        });
       });
   }, []);
 
@@ -323,13 +437,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(null);
 
       if (!firebaseUser) {
-        setIsCloudSubAdmin(false);
         if (!credentialUserRef.current) {
           setProfile(null);
           setOrders(readLocalGuestOrders());
           setQuotes([]);
           setAllUsers([]);
-          setSubAdminNotice(null);
           setActiveWorkspaceRole('CUSTOMER');
           setAuthMethod(null);
         }
@@ -350,48 +462,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const isSolePrimary = Boolean(
-          firebaseUser.emailVerified && isStrictAdminEmail(firebaseUser.email)
+          firebaseUser.emailVerified && isGoogleProvider && isStrictAdminEmail(firebaseUser.email)
         );
-        let verifiedSubAdmin = false;
-
-        if (isSolePrimary || isGoogleProvider) {
-          try {
-            const regSnap = await getDoc(doc(db, 'adminTeam', 'registry'));
-            if (regSnap.exists()) {
-              const regData = regSnap.data();
-              const parsedMembers = parseRegistryMembers(regData.members);
-              const activeEmails: string[] = Array.isArray(regData.activeEmails)
-                ? regData.activeEmails.map((e: unknown) => normalizeEmail(String(e)))
-                : parsedMembers.filter((m) => m.active).map((m) => normalizeEmail(m.email));
-              setSubAdmins(parsedMembers);
-              if (!isSolePrimary && isGoogleProvider && firebaseUser.emailVerified) {
-                verifiedSubAdmin = isActiveSubAdminEmail(firebaseUser.email, activeEmails);
-              }
-            } else if (isSolePrimary) {
-              setSubAdmins([]);
-            }
-          } catch {
-            // Expected permission-denied for non-admin customers — keep sub-admin roster private
-          }
-        } else {
-          const localActive = readLocalSubAdmins()
-            .filter((m) => m.active)
-            .map((m) => m.email);
-          if (isActiveSubAdminEmail(firebaseUser.email, localActive)) {
-            setSubAdminNotice(
-              'Your email is listed as a Sub-Admin. Please sign in with Google to unlock the Admin Dashboard.'
-            );
-          } else {
-            setSubAdminNotice(null);
-          }
-        }
-
-        if (isSolePrimary || verifiedSubAdmin) {
-          setSubAdminNotice(null);
-        }
-        setIsCloudSubAdmin(verifiedSubAdmin);
-
-        const hasAdminPrivilege = isSolePrimary || verifiedSubAdmin;
+        const hasAdminPrivilege = isSolePrimary;
         const snap = await getDoc(userRef);
 
         if (!snap.exists()) {
@@ -450,12 +523,116 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, []);
 
+  // Public real-time Firestore catalog listener (syncs custom SKUs, edits & built-in hides to all shoppers)
+  useEffect(() => {
+    if (!authReady) return;
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'products'), where('active', 'in', [true, false])),
+      (snapshot) => {
+        if (snapshot.docs.length === 0 && !user && readLocalAdminProducts().length > 0) {
+          return;
+        }
+        const mapped: Product[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const baseMatch = INITIAL_CATALOG.find((p) => p.id === d.id);
+          const rawImage = typeof data.imageUrl === 'string' ? data.imageUrl : '';
+          const safePrimary =
+            rawImage && validateSafeImageUrl(rawImage).valid
+              ? rawImage
+              : baseMatch?.imageUrl || IMG_BIRTHDAY_HAMPER;
+          const rawGallery = Array.isArray(data.galleryImages)
+            ? (data.galleryImages as unknown[]).filter(
+                (u): u is string => typeof u === 'string' && validateSafeImageUrl(u).valid
+              )
+            : [];
+          const galleryImages =
+            rawGallery.length > 0
+              ? rawGallery
+              : baseMatch?.galleryImages && safePrimary === baseMatch.imageUrl
+              ? baseMatch.galleryImages
+              : [safePrimary];
+          return {
+            id: d.id,
+            slug: d.id,
+            sellerId: String(data.sellerId),
+            sellerName: String(data.sellerName),
+            pickupPincode:
+              typeof data.pickupPincode === 'string' && data.pickupPincode.length === 6
+                ? data.pickupPincode
+                : baseMatch?.pickupPincode || '302001',
+            title: String(data.title),
+            subtitle:
+              typeof data.subtitle === 'string' && data.subtitle.trim()
+                ? data.subtitle.trim()
+                : baseMatch?.subtitle || `Handcrafted by ${String(data.sellerName)}`,
+            description:
+              typeof data.description === 'string' && data.description.trim()
+                ? data.description.trim()
+                : baseMatch?.description ||
+                  `Artisan SKU listed directly via Maison de Petals Seller Studio (${String(data.fulfillmentType)}).`,
+            category: data.category,
+            imageUrl: safePrimary,
+            galleryImages,
+            material: typeof data.material === 'string' ? data.material : baseMatch?.material,
+            dimensions: typeof data.dimensions === 'string' ? data.dimensions : baseMatch?.dimensions,
+            careInstructions:
+              typeof data.careInstructions === 'string'
+                ? data.careInstructions
+                : baseMatch?.careInstructions,
+            fulfillmentType: data.fulfillmentType,
+            craftingLeadDays: Number(data.craftingLeadDays),
+            giftBoxEligible: Boolean(data.giftBoxEligible),
+            giftBoxSizeSlot: data.giftBoxSizeSlot,
+            isCustomizable: Boolean(data.isCustomizable),
+            customizationSchema: data.isCustomizable
+              ? baseMatch?.customizationSchema || {
+                  allowGiftNote: true,
+                  maxGiftNoteChars: 120,
+                  allowEngraving: true,
+                  maxEngravingChars: 20,
+                }
+              : {},
+            model3DType: baseMatch?.model3DType || 'photo_frame',
+            variants: [
+              {
+                id: `${d.id}-std`,
+                label:
+                  typeof data.variantLabel === 'string' && data.variantLabel.trim()
+                    ? data.variantLabel.trim()
+                    : baseMatch?.variants[0]?.label || 'Studio Edition',
+                priceInr: Number(data.priceInr),
+                weightGrams:
+                  typeof data.weightGrams === 'number' && data.weightGrams >= 50
+                    ? Math.round(data.weightGrams)
+                    : baseMatch?.variants[0]?.weightGrams || 350,
+                stockQty: Number(data.stockQty),
+              },
+            ],
+            rating: baseMatch?.rating ?? 4.9,
+            reviewCount: baseMatch?.reviewCount ?? 1,
+            active: Boolean(data.active),
+          };
+        });
+        setSellerProducts(mapped);
+      },
+      (error) => {
+        console.error('[Firestore API Error · products snapshot]', {
+          code: (error as { code?: string })?.code,
+          message: error.message,
+        });
+      }
+    );
+    return () => unsubscribe();
+  }, [authReady, user]);
+
   // Firestore real-time listeners once Firebase auth is ready & authenticated
   useEffect(() => {
     if (!authReady || !user || !profile) return;
 
-    const isPrimaryCloud = Boolean(user.emailVerified && isStrictAdminEmail(user.email));
-    const isAdminUser = isPrimaryCloud || isCloudSubAdmin;
+    const isGoogleCloud = user.providerData.some((p) => p.providerId === 'google.com');
+    const isAdminUser = Boolean(
+      user.emailVerified && isGoogleCloud && isStrictAdminEmail(user.email)
+    );
     const isSellerUser = profile.roles.includes('SELLER') && profile.sellerApproved;
 
     const unsubscribers: Array<() => void> = [];
@@ -480,6 +657,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               customerId: String(data.customerId),
               customerName: String(data.customerName),
               destPincode: String(data.destPincode),
+              deliveryAddress: parseDeliveryAddressFromFirestore(data.deliveryAddress),
               shippingMode: data.shippingMode,
               hasCustomizableItems: Boolean(data.hasCustomizableItems),
               codEligible: Boolean(data.codEligible),
@@ -503,6 +681,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
         (error) => {
           console.error('Orders snapshot error:', error);
+        }
+      )
+    );
+
+    // Private PII-isolated saved delivery addresses (/users/{uid}/addresses)
+    unsubscribers.push(
+      onSnapshot(
+        collection(db, 'users', user.uid, 'addresses'),
+        (snapshot) => {
+          const list: SavedAddressRecord[] = [];
+          for (const d of snapshot.docs) {
+            const raw = d.data();
+            const parsed = parseDeliveryAddressFromFirestore(raw);
+            if (!parsed) continue;
+            list.push({
+              ...parsed,
+              id: d.id,
+              isDefault: Boolean(raw.isDefault),
+            });
+          }
+          list.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+          setSavedAddresses(list);
+        },
+        (error) => {
+          console.error('[Firestore API Error · saved addresses]', {
+            code: (error as { code?: string })?.code,
+            message: error.message,
+          });
         }
       )
     );
@@ -544,58 +750,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
-    const productsQuery = isAdminUser
-      ? query(collection(db, 'products'))
-      : query(collection(db, 'products'), where('active', '==', true));
-
-    unsubscribers.push(
-      onSnapshot(
-        productsQuery,
-        (snapshot) => {
-          const mapped: Product[] = snapshot.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              slug: d.id,
-              sellerId: String(data.sellerId),
-              sellerName: String(data.sellerName),
-              pickupPincode: '302001',
-              title: String(data.title),
-              subtitle: `Handcrafted by ${String(data.sellerName)}`,
-              description: `Artisan SKU listed directly via Maison de Petals Seller Studio (${String(data.fulfillmentType)}).`,
-              category: data.category,
-              imageUrl: IMG_BIRTHDAY_HAMPER,
-              fulfillmentType: data.fulfillmentType,
-              craftingLeadDays: Number(data.craftingLeadDays),
-              giftBoxEligible: Boolean(data.giftBoxEligible),
-              giftBoxSizeSlot: data.giftBoxSizeSlot,
-              isCustomizable: Boolean(data.isCustomizable),
-              customizationSchema: data.isCustomizable
-                ? { allowGiftNote: true, maxGiftNoteChars: 120, allowEngraving: true, maxEngravingChars: 20 }
-                : {},
-              model3DType: 'photo_frame',
-              variants: [
-                {
-                  id: `${d.id}-std`,
-                  label: 'Studio Edition',
-                  priceInr: Number(data.priceInr),
-                  weightGrams: 350,
-                  stockQty: Number(data.stockQty),
-                },
-              ],
-              rating: 4.9,
-              reviewCount: 1,
-              active: Boolean(data.active),
-            };
-          });
-          setSellerProducts(mapped);
-        },
-        (error) => {
-          console.error('Products snapshot error:', error);
-        }
-      )
-    );
-
     if (isAdminUser) {
       unsubscribers.push(
         onSnapshot(
@@ -620,37 +774,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         )
       );
-      unsubscribers.push(
-        onSnapshot(
-          doc(db, 'adminTeam', 'registry'),
-          (snapshot) => {
-            if (!snapshot.exists()) {
-              setSubAdmins([]);
-              if (!isPrimaryCloud) setIsCloudSubAdmin(false);
-              return;
-            }
-            const regData = snapshot.data();
-            const parsedMembers = parseRegistryMembers(regData.members);
-            const activeEmails: string[] = Array.isArray(regData.activeEmails)
-              ? regData.activeEmails.map((e: unknown) => normalizeEmail(String(e)))
-              : parsedMembers.filter((m) => m.active).map((m) => normalizeEmail(m.email));
-            setSubAdmins(parsedMembers);
-            if (!isPrimaryCloud) {
-              const stillActive = isActiveSubAdminEmail(user.email, activeEmails);
-              setIsCloudSubAdmin(stillActive);
-            }
-          },
-          () => {
-            if (!isPrimaryCloud) setIsCloudSubAdmin(false);
-          }
-        )
-      );
     }
 
     return () => {
       unsubscribers.forEach((fn) => fn());
     };
-  }, [authReady, user, profile, activeWorkspaceRole, isCloudSubAdmin]);
+  }, [authReady, user, profile, activeWorkspaceRole]);
 
   const formatFirebasePopupError = (err: unknown, providerLabel: 'Google' | 'GitHub'): string => {
     const code = (err as { code?: string })?.code || '';
@@ -682,6 +811,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthMethod('google');
       return true;
     } catch (err) {
+      const code = (err as { code?: string })?.code || 'unknown';
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'unknown';
+      console.error('[Firebase Auth API Error · Google]', {
+        provider: 'google.com',
+        code,
+        hostname: host,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setAuthError(formatFirebasePopupError(err, 'Google'));
       return false;
     }
@@ -696,6 +833,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthMethod('github');
       return true;
     } catch (err) {
+      const code = (err as { code?: string })?.code || 'unknown';
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'unknown';
+      console.error('[Firebase Auth API Error · GitHub]', {
+        provider: 'github.com',
+        code,
+        hostname: host,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setAuthError(formatFirebasePopupError(err, 'GitHub'));
       return false;
     }
@@ -711,6 +856,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const result = await authRegisterApi(input);
     if (!result.ok) {
+      console.error('[Auth API Error · Register]', { error: result.error });
       throw new Error(result.error || 'Could not create account.');
     }
     if (result.requiresOtp) {
@@ -726,7 +872,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
       };
     }
-    const isStaticToken = result.token.startsWith('static_');
     const sessionUser: CredentialUserSession = {
       uid: result.user.uid,
       displayName: result.user.displayName,
@@ -734,36 +879,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       phone: result.user.phone,
       otpVerified: Boolean(result.user.otpVerified),
     };
-    const isAdminSession = !isStaticToken && isStrictAdminEmail(sessionUser.email);
-    const localActiveEmails = readLocalSubAdmins()
-      .filter((m) => m.active)
-      .map((m) => m.email);
-    if (!isAdminSession && (isStrictAdminEmail(sessionUser.email) || isActiveSubAdminEmail(sessionUser.email, localActiveEmails))) {
-      setSubAdminNotice(
-        'Please sign in with your Google account to unlock the Admin Dashboard.'
-      );
-    } else {
-      setSubAdminNotice(null);
-    }
     const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
       email: sessionUser.email,
-      roles: isAdminSession ? ['CUSTOMER', 'SELLER', 'ADMIN'] : ['CUSTOMER'],
-      sellerApproved: isAdminSession,
-      ...(isAdminSession
-        ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
-        : {}),
+      roles: ['CUSTOMER'],
+      sellerApproved: false,
     };
     setSessionToken(String(result.token));
     setCredentialUser(sessionUser);
     setAuthMethod('credentials');
     setProfile(nextProfile);
-    if (isAdminSession) {
-      setAllUsers((prev) =>
-        prev.some((u) => u.uid === nextProfile.uid) ? prev : [nextProfile, ...prev]
-      );
-    }
     return { requiresOtp: false };
   };
 
@@ -775,6 +901,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const result = await authLoginApi(input);
     if (!result.ok) {
+      console.error('[Auth API Error · Login]', { error: result.error });
       throw new Error(result.error || 'Could not sign in.');
     }
     if (result.requiresOtp) {
@@ -791,7 +918,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    const isStaticToken = result.token.startsWith('static_');
     const sessionUser: CredentialUserSession = {
       uid: result.user.uid,
       displayName: result.user.displayName,
@@ -799,36 +925,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       phone: result.user.phone,
       otpVerified: Boolean(result.user.otpVerified),
     };
-    const isAdminSession = !isStaticToken && isStrictAdminEmail(sessionUser.email);
-    const localActiveEmails = readLocalSubAdmins()
-      .filter((m) => m.active)
-      .map((m) => m.email);
-    if (!isAdminSession && (isStrictAdminEmail(sessionUser.email) || isActiveSubAdminEmail(sessionUser.email, localActiveEmails))) {
-      setSubAdminNotice(
-        'Please sign in with your Google account to unlock the Admin Dashboard.'
-      );
-    } else {
-      setSubAdminNotice(null);
-    }
     const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
       email: sessionUser.email,
-      roles: isAdminSession ? ['CUSTOMER', 'SELLER', 'ADMIN'] : ['CUSTOMER'],
-      sellerApproved: isAdminSession,
-      ...(isAdminSession
-        ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
-        : {}),
+      roles: ['CUSTOMER'],
+      sellerApproved: false,
     };
     setSessionToken(String(result.token));
     setCredentialUser(sessionUser);
     setAuthMethod('credentials');
     setProfile(nextProfile);
-    if (isAdminSession) {
-      setAllUsers((prev) =>
-        prev.some((u) => u.uid === nextProfile.uid) ? prev : [nextProfile, ...prev]
-      );
-    }
     return { requiresOtp: false };
   };
 
@@ -844,6 +951,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       name: input.name,
     });
     if (!result.ok) {
+      console.error('[Auth API Error · Send OTP]', { error: result.error });
       throw new Error(result.error || 'Could not send 6-digit OTP.');
     }
     return {
@@ -860,6 +968,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     const result = await authVerifyOtpApi(input);
     if (!result.ok) {
+      console.error('[Auth API Error · Verify OTP]', { error: result.error });
       throw new Error(result.error || 'OTP verification failed.');
     }
 
@@ -869,7 +978,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const isStaticToken = result.token.startsWith('static_');
     const sessionUser: CredentialUserSession = {
       uid: result.user.uid,
       displayName: result.user.displayName,
@@ -877,39 +985,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       phone: result.user.phone,
       otpVerified: true,
     };
-    const isAdminSession = !isStaticToken && isStrictAdminEmail(sessionUser.email);
-    const localActiveEmails = readLocalSubAdmins()
-      .filter((m) => m.active)
-      .map((m) => m.email);
-    if (!isAdminSession && (isStrictAdminEmail(sessionUser.email) || isActiveSubAdminEmail(sessionUser.email, localActiveEmails))) {
-      setSubAdminNotice(
-        'Please sign in with your Google account to unlock the Admin Dashboard.'
-      );
-    } else {
-      setSubAdminNotice(null);
-    }
     const nextProfile: UserProfileRecord = {
       uid: sessionUser.uid,
       displayName: sessionUser.displayName,
       email: sessionUser.email,
-      roles: isAdminSession ? ['CUSTOMER', 'SELLER', 'ADMIN'] : ['CUSTOMER'],
-      sellerApproved: isAdminSession,
-      ...(isAdminSession
-        ? { sellerStudioName: 'Maison de Petals Atelier', pickupPincode: '302001' }
-        : {}),
+      roles: ['CUSTOMER'],
+      sellerApproved: false,
     };
     setSessionToken(String(result.token));
     setCredentialUser(sessionUser);
     setAuthMethod(sessionUser.uid.startsWith('cred_') ? 'credentials' : 'otp');
     setProfile(nextProfile);
-    if (isAdminSession) {
-      setAllUsers((prev) =>
-        prev.some((u) => u.uid === nextProfile.uid) ? prev : [nextProfile, ...prev]
-      );
-    }
   };
 
   const signOutUser = async () => {
+    setAuthError(null);
     if (user) {
       await signOut(auth);
     }
@@ -917,10 +1007,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSessionToken(null);
     setAuthMethod(null);
     setGoogleOtpVerified(false);
-    setIsCloudSubAdmin(false);
-    setSubAdminNotice(null);
     setProfile(null);
-    setOrders([]);
+    setOrders(readLocalGuestOrders());
     setQuotes([]);
     setAllUsers([]);
     setActiveWorkspaceRole('CUSTOMER');
@@ -928,37 +1016,127 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAuthenticated = Boolean(user || credentialUser);
   const otpVerified = Boolean(credentialUser?.otpVerified || googleOtpVerified);
+  const isGoogleSession = Boolean(user?.providerData?.some((p) => p.providerId === 'google.com'));
   const isPrimaryAdmin = Boolean(
-    (user?.emailVerified && isStrictAdminEmail(user.email)) ||
-      (!user && credentialUser && isStrictAdminEmail(credentialUser.email))
+    user?.emailVerified && isGoogleSession && isStrictAdminEmail(user.email)
   );
-  const isSubAdmin = Boolean(!isPrimaryAdmin && isCloudSubAdmin);
-  const isCloudAdminSynced = Boolean(
-    user?.emailVerified && (isStrictAdminEmail(user.email) || isCloudSubAdmin)
-  );
-  const isAdmin = isPrimaryAdmin || isSubAdmin;
+  const isCloudAdminSynced = isPrimaryAdmin;
+  const isAdmin = isPrimaryAdmin;
+  const isApprovedSeller = Boolean(profile?.roles.includes('SELLER') && profile?.sellerApproved);
 
-  // Never let a non-admin session stay on the ADMIN workspace tab
+  // Never let a non-admin or non-seller session stay on ADMIN or SELLER tabs
   useEffect(() => {
     if (!isAdmin && activeWorkspaceRole === 'ADMIN') {
       setActiveWorkspaceRole('CUSTOMER');
+    } else if (!isApprovedSeller && !isAdmin && activeWorkspaceRole === 'SELLER') {
+      setActiveWorkspaceRole('CUSTOMER');
     }
-  }, [isAdmin, activeWorkspaceRole]);
+  }, [isAdmin, isApprovedSeller, activeWorkspaceRole]);
 
   const assertAdmin = () => {
-    if (!isAdmin) {
+    if (!isPrimaryAdmin) {
       throw new Error(
-        `Admin actions are restricted to ${PRIMARY_ADMIN_EMAIL} and verified Google Sub-Admins.`
+        `Admin actions are restricted strictly to ${PRIMARY_ADMIN_EMAIL}.`
       );
     }
   };
 
-  const assertPrimaryAdmin = () => {
-    if (!isPrimaryAdmin) {
-      throw new Error(
-        `Only the Primary Owner Admin (${PRIMARY_ADMIN_EMAIL}) can add, pause, or remove Sub-Admins.`
-      );
+  const saveCustomerAddress = async (
+    address: DeliveryAddress,
+    options?: { id?: string; isDefault?: boolean }
+  ): Promise<SavedAddressRecord> => {
+    const check = validateDeliveryAddress(address);
+    if (!check.valid || !check.sanitized) {
+      const firstErr = Object.values(check.errors)[0] || 'Please check all delivery address fields.';
+      throw new Error(firstErr);
     }
+    const sanitized = check.sanitized;
+    const addressId = options?.id || `addr-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const makeDefault = options?.isDefault ?? savedAddresses.length === 0;
+    const record: SavedAddressRecord = {
+      ...sanitized,
+      id: addressId,
+      isDefault: makeDefault,
+    };
+
+    if (!user) {
+      setSavedAddresses((prev) => {
+        const filtered = prev.filter((a) => a.id !== addressId);
+        const normalized = makeDefault
+          ? filtered.map((a) => ({ ...a, isDefault: false }))
+          : filtered;
+        const next = [record, ...normalized];
+        writeLocalSavedAddresses(next);
+        return next;
+      });
+      return record;
+    }
+
+    const path = `users/${user.uid}/addresses/${addressId}`;
+    try {
+      const payload = serializeDeliveryAddressForFirestore(sanitized);
+      if (makeDefault) {
+        const existingDefaults = savedAddresses.filter((a) => a.isDefault && a.id !== addressId);
+        await Promise.all(
+          existingDefaults.map((prevAddr) =>
+            updateDoc(doc(db, 'users', user.uid, 'addresses', prevAddr.id), {
+              isDefault: false,
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined)
+          )
+        );
+      }
+      const existsAlready = savedAddresses.some((a) => a.id === addressId);
+      if (existsAlready) {
+        await updateDoc(doc(db, 'users', user.uid, 'addresses', addressId), {
+          ...payload,
+          isDefault: makeDefault,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(doc(db, 'users', user.uid, 'addresses', addressId), {
+          ...payload,
+          id: addressId,
+          isDefault: makeDefault,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return record;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+  };
+
+  const deleteCustomerAddress = async (addressId: string) => {
+    if (!user) {
+      setSavedAddresses((prev) => {
+        const next = prev.filter((a) => a.id !== addressId);
+        writeLocalSavedAddresses(next);
+        return next;
+      });
+      return;
+    }
+    const path = `users/${user.uid}/addresses/${addressId}`;
+    try {
+      await deleteDoc(doc(db, 'users', user.uid, 'addresses', addressId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  const setDefaultCustomerAddress = async (addressId: string) => {
+    if (!user) {
+      setSavedAddresses((prev) => {
+        const next = prev.map((a) => ({ ...a, isDefault: a.id === addressId }));
+        writeLocalSavedAddresses(next);
+        return next;
+      });
+      return;
+    }
+    const target = savedAddresses.find((a) => a.id === addressId);
+    if (!target) return;
+    await saveCustomerAddress(target, { id: addressId, isDefault: true });
   };
 
   const saveOrderToFirestore = async (
@@ -988,6 +1166,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const sellerIds = Array.from(new Set(order.sellerIds.filter(Boolean))).slice(0, 10);
     if (sellerIds.length === 0) sellerIds.push('seller-maison-studio');
+    const serializedAddr = serializeDeliveryAddressForFirestore(order.deliveryAddress);
     const path = `orders/${orderId}`;
     try {
       await setDoc(doc(db, 'orders', orderId), {
@@ -995,6 +1174,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         customerId: user.uid,
         customerName: (order.customerName || user.displayName || 'Customer').slice(0, 100),
         destPincode: order.destPincode.slice(0, 6),
+        ...(serializedAddr ? { deliveryAddress: serializedAddr } : {}),
         shippingMode: order.shippingMode,
         hasCustomizableItems: order.hasCustomizableItems,
         codEligible: order.codEligible,
@@ -1018,9 +1198,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateOrderStatusInFirestore = async (orderId: string, nextStatus: OrderStatus) => {
     if (!user) {
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
-      );
+      setOrders((prev) => {
+        const next = prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o));
+        writeLocalGuestOrders(next);
+        return next;
+      });
       return;
     }
     const path = `orders/${orderId}`;
@@ -1094,6 +1276,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const createSellerProduct = async (input: {
     title: string;
+    subtitle?: string;
+    description?: string;
+    imageUrl?: string;
+    galleryImages?: string[];
+    variantLabel?: string;
+    weightGrams?: number;
+    pickupPincode?: string;
+    material?: string;
+    dimensions?: string;
+    careInstructions?: string;
     category: Product['category'];
     priceInr: number;
     fulfillmentType: Product['fulfillmentType'];
@@ -1111,6 +1303,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const productId = `sku-custom-${Date.now()}`;
     const sellerName = (profile.sellerStudioName || profile.displayName || 'Maison de Petals Atelier').slice(0, 100);
     const trimmedTitle = input.title.trim().slice(0, 120);
+    const trimmedSubtitle = (input.subtitle?.trim() || `Handcrafted by ${sellerName}`).slice(0, 180);
+    const trimmedDescription = (
+      input.description?.trim() ||
+      `Artisan SKU listed directly via Maison de Petals Studio (${input.fulfillmentType}).`
+    ).slice(0, 800);
+    const media = sanitizeGalleryImages(
+      input.imageUrl || IMG_BIRTHDAY_HAMPER,
+      input.galleryImages,
+      IMG_BIRTHDAY_HAMPER
+    );
+    if (input.imageUrl?.trim() && !validateSafeImageUrl(input.imageUrl).valid) {
+      throw new Error(validateSafeImageUrl(input.imageUrl).error || 'Invalid product image URL.');
+    }
+    if (media.invalidEntries.length > 0) {
+      throw new Error(`Blocked unsafe gallery image URL: ${media.invalidEntries[0]}`);
+    }
+    const safeVariantLabel = (input.variantLabel?.trim() || 'Studio Edition').slice(0, 60);
+    const safeWeightGrams = Math.max(50, Math.min(25000, Math.round(input.weightGrams || 350)));
+    const safePickupPin =
+      input.pickupPincode && /^[1-9][0-9]{5}$/.test(input.pickupPincode.trim())
+        ? input.pickupPincode.trim()
+        : profile.pickupPincode || '302001';
+    const safeMaterial = input.material?.trim().slice(0, 140) || undefined;
+    const safeDimensions = input.dimensions?.trim().slice(0, 100) || undefined;
+    const safeCare = input.careInstructions?.trim().slice(0, 220) || undefined;
 
     if (!user) {
       const localProduct: Product = {
@@ -1118,12 +1335,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         slug: productId,
         sellerId: profile.uid,
         sellerName,
-        pickupPincode: profile.pickupPincode || '302001',
+        pickupPincode: safePickupPin,
         title: trimmedTitle,
-        subtitle: `Handcrafted by ${sellerName}`,
-        description: `Artisan SKU listed directly via Maison de Petals Admin & Seller Studio (${input.fulfillmentType}).`,
+        subtitle: trimmedSubtitle,
+        description: trimmedDescription,
         category: input.category,
-        imageUrl: IMG_BIRTHDAY_HAMPER,
+        imageUrl: media.primary,
+        galleryImages: media.gallery,
+        material: safeMaterial,
+        dimensions: safeDimensions,
+        careInstructions: safeCare,
         fulfillmentType: input.fulfillmentType,
         craftingLeadDays: input.craftingLeadDays,
         giftBoxEligible: input.giftBoxEligible,
@@ -1136,9 +1357,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         variants: [
           {
             id: `${productId}-std`,
-            label: 'Studio Edition',
+            label: safeVariantLabel,
             priceInr: input.priceInr,
-            weightGrams: 350,
+            weightGrams: safeWeightGrams,
             stockQty: input.stockQty,
           },
         ],
@@ -1146,7 +1367,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         reviewCount: 1,
         active: true,
       };
-      setSellerProducts((prev) => [localProduct, ...prev]);
+      setSellerProducts((prev) => {
+        const next = [localProduct, ...prev];
+        writeLocalAdminProducts(next);
+        return next;
+      });
       return;
     }
 
@@ -1157,6 +1382,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sellerId: user.uid,
         sellerName,
         title: trimmedTitle,
+        subtitle: trimmedSubtitle,
+        description: trimmedDescription,
+        imageUrl: media.primary,
+        galleryImages: media.gallery,
+        variantLabel: safeVariantLabel,
+        weightGrams: safeWeightGrams,
+        pickupPincode: safePickupPin,
+        ...(safeMaterial ? { material: safeMaterial } : {}),
+        ...(safeDimensions ? { dimensions: safeDimensions } : {}),
+        ...(safeCare ? { careInstructions: safeCare } : {}),
         category: input.category,
         priceInr: input.priceInr,
         fulfillmentType: input.fulfillmentType,
@@ -1178,6 +1413,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     productId: string,
     updates: {
       title: string;
+      subtitle?: string;
+      description?: string;
+      imageUrl?: string;
+      galleryImages?: string[];
+      variantLabel?: string;
+      weightGrams?: number;
+      pickupPincode?: string;
+      material?: string;
+      dimensions?: string;
+      careInstructions?: string;
       category: Product['category'];
       priceInr: number;
       fulfillmentType: Product['fulfillmentType'];
@@ -1191,46 +1436,189 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ) => {
     assertAdmin();
     const trimmedTitle = updates.title.trim().slice(0, 120);
-    if (!user) {
-      setSellerProducts((prev) =>
-        prev.map((p) =>
-          p.id === productId
-            ? {
-                ...p,
-                title: trimmedTitle,
-                category: updates.category,
-                fulfillmentType: updates.fulfillmentType,
-                craftingLeadDays: updates.craftingLeadDays,
-                giftBoxEligible: updates.giftBoxEligible,
-                giftBoxSizeSlot: updates.giftBoxSizeSlot,
-                isCustomizable: updates.isCustomizable,
-                active: updates.active,
-                variants: p.variants.map((v, idx) =>
-                  idx === 0
-                    ? { ...v, priceInr: updates.priceInr, stockQty: updates.stockQty }
-                    : v
-                ),
-              }
-            : p
+    const existingInSellerList = sellerProducts.some((p) => p.id === productId);
+    const existingItem = sellerProducts.find((p) => p.id === productId);
+    const baseCatalogItem = INITIAL_CATALOG.find((p) => p.id === productId);
+    const fallbackImg = existingItem?.imageUrl || baseCatalogItem?.imageUrl || IMG_BIRTHDAY_HAMPER;
+
+    if (updates.imageUrl?.trim() && !validateSafeImageUrl(updates.imageUrl).valid) {
+      throw new Error(validateSafeImageUrl(updates.imageUrl).error || 'Invalid product image URL.');
+    }
+    const media = sanitizeGalleryImages(
+      updates.imageUrl?.trim() || fallbackImg,
+      updates.galleryImages,
+      fallbackImg
+    );
+    if (media.invalidEntries.length > 0) {
+      throw new Error(`Blocked unsafe gallery image URL: ${media.invalidEntries[0]}`);
+    }
+
+    const safeSubtitle = (
+      updates.subtitle?.trim() ||
+      existingItem?.subtitle ||
+      baseCatalogItem?.subtitle ||
+      `Handcrafted by ${baseCatalogItem?.sellerName || 'Maison de Petals Atelier'}`
+    ).slice(0, 180);
+    const safeDescription = (
+      updates.description?.trim() ||
+      existingItem?.description ||
+      baseCatalogItem?.description ||
+      'Handcrafted artisan gift curated by Maison de Petals.'
+    ).slice(0, 800);
+    const safeVariantLabel = (
+      updates.variantLabel?.trim() ||
+      existingItem?.variants[0]?.label ||
+      baseCatalogItem?.variants[0]?.label ||
+      'Studio Edition'
+    ).slice(0, 60);
+    const safeWeightGrams = Math.max(
+      50,
+      Math.min(
+        25000,
+        Math.round(
+          updates.weightGrams ||
+            existingItem?.variants[0]?.weightGrams ||
+            baseCatalogItem?.variants[0]?.weightGrams ||
+            350
         )
-      );
+      )
+    );
+    const safePickupPin =
+      updates.pickupPincode && /^[1-9][0-9]{5}$/.test(updates.pickupPincode.trim())
+        ? updates.pickupPincode.trim()
+        : existingItem?.pickupPincode || baseCatalogItem?.pickupPincode || '302001';
+    const safeMaterial = updates.material?.trim().slice(0, 140) || undefined;
+    const safeDimensions = updates.dimensions?.trim().slice(0, 100) || undefined;
+    const safeCare = updates.careInstructions?.trim().slice(0, 220) || undefined;
+
+    if (!user) {
+      setSellerProducts((prev) => {
+        let next: Product[];
+        if (prev.some((p) => p.id === productId)) {
+          next = prev.map((p) =>
+            p.id === productId
+              ? {
+                  ...p,
+                  title: trimmedTitle,
+                  subtitle: safeSubtitle,
+                  description: safeDescription,
+                  imageUrl: media.primary,
+                  galleryImages: media.gallery,
+                  pickupPincode: safePickupPin,
+                  material: safeMaterial,
+                  dimensions: safeDimensions,
+                  careInstructions: safeCare,
+                  category: updates.category,
+                  fulfillmentType: updates.fulfillmentType,
+                  craftingLeadDays: updates.craftingLeadDays,
+                  giftBoxEligible: updates.giftBoxEligible,
+                  giftBoxSizeSlot: updates.giftBoxSizeSlot,
+                  isCustomizable: updates.isCustomizable,
+                  active: updates.active,
+                  variants: p.variants.map((v, idx) =>
+                    idx === 0
+                      ? {
+                          ...v,
+                          label: safeVariantLabel,
+                          priceInr: updates.priceInr,
+                          weightGrams: safeWeightGrams,
+                          stockQty: updates.stockQty,
+                        }
+                      : v
+                  ),
+                }
+              : p
+          );
+        } else if (baseCatalogItem) {
+          const overridden: Product = {
+            ...baseCatalogItem,
+            title: trimmedTitle,
+            subtitle: safeSubtitle,
+            description: safeDescription,
+            imageUrl: media.primary,
+            galleryImages: media.gallery,
+            pickupPincode: safePickupPin,
+            material: safeMaterial,
+            dimensions: safeDimensions,
+            careInstructions: safeCare,
+            category: updates.category,
+            fulfillmentType: updates.fulfillmentType,
+            craftingLeadDays: updates.craftingLeadDays,
+            giftBoxEligible: updates.giftBoxEligible,
+            giftBoxSizeSlot: updates.giftBoxSizeSlot,
+            isCustomizable: updates.isCustomizable,
+            active: updates.active,
+            variants: baseCatalogItem.variants.map((v, idx) =>
+              idx === 0
+                ? {
+                    ...v,
+                    label: safeVariantLabel,
+                    priceInr: updates.priceInr,
+                    weightGrams: safeWeightGrams,
+                    stockQty: updates.stockQty,
+                  }
+                : v
+            ),
+          };
+          next = [overridden, ...prev];
+        } else {
+          next = prev;
+        }
+        writeLocalAdminProducts(next);
+        return next;
+      });
       return;
     }
     const path = `products/${productId}`;
+    const detailFields = {
+      subtitle: safeSubtitle,
+      description: safeDescription,
+      imageUrl: media.primary,
+      galleryImages: media.gallery,
+      variantLabel: safeVariantLabel,
+      weightGrams: safeWeightGrams,
+      pickupPincode: safePickupPin,
+      ...(safeMaterial ? { material: safeMaterial } : {}),
+      ...(safeDimensions ? { dimensions: safeDimensions } : {}),
+      ...(safeCare ? { careInstructions: safeCare } : {}),
+    };
     try {
-      await updateDoc(doc(db, 'products', productId), {
-        title: trimmedTitle,
-        category: updates.category,
-        priceInr: updates.priceInr,
-        fulfillmentType: updates.fulfillmentType,
-        craftingLeadDays: updates.craftingLeadDays,
-        giftBoxEligible: updates.giftBoxEligible,
-        giftBoxSizeSlot: updates.giftBoxSizeSlot,
-        isCustomizable: updates.isCustomizable,
-        stockQty: updates.stockQty,
-        active: updates.active,
-        updatedAt: serverTimestamp(),
-      });
+      if (existingInSellerList) {
+        await updateDoc(doc(db, 'products', productId), {
+          title: trimmedTitle,
+          ...detailFields,
+          category: updates.category,
+          priceInr: updates.priceInr,
+          fulfillmentType: updates.fulfillmentType,
+          craftingLeadDays: updates.craftingLeadDays,
+          giftBoxEligible: updates.giftBoxEligible,
+          giftBoxSizeSlot: updates.giftBoxSizeSlot,
+          isCustomizable: updates.isCustomizable,
+          stockQty: updates.stockQty,
+          active: updates.active,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        // First-time Admin edit of a built-in catalog item -> upsert full compliant Firestore document
+        await setDoc(doc(db, 'products', productId), {
+          id: productId,
+          sellerId: baseCatalogItem?.sellerId || user.uid,
+          sellerName: (baseCatalogItem?.sellerName || profile?.displayName || 'Maison de Petals Atelier').slice(0, 100),
+          title: trimmedTitle,
+          ...detailFields,
+          category: updates.category,
+          priceInr: updates.priceInr,
+          fulfillmentType: updates.fulfillmentType,
+          craftingLeadDays: updates.craftingLeadDays,
+          giftBoxEligible: updates.giftBoxEligible,
+          giftBoxSizeSlot: updates.giftBoxSizeSlot,
+          isCustomizable: updates.isCustomizable,
+          stockQty: updates.stockQty,
+          active: updates.active,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
@@ -1239,7 +1627,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const deleteAdminProduct = async (productId: string) => {
     assertAdmin();
     if (!user) {
-      setSellerProducts((prev) => prev.filter((p) => p.id !== productId));
+      setSellerProducts((prev) => {
+        const next = prev.filter((p) => p.id !== productId);
+        writeLocalAdminProducts(next);
+        return next;
+      });
       return;
     }
     const path = `products/${productId}`;
@@ -1253,6 +1645,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const createAdminOrder = async (input: {
     customerName: string;
     destPincode: string;
+    deliveryAddress?: DeliveryAddress;
     itemSummary: string;
     itemCount: number;
     totalInr: number;
@@ -1289,6 +1682,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       customerId: ownerUid,
       customerName: input.customerName.trim().slice(0, 100),
       destPincode: input.destPincode.trim().slice(0, 6),
+      deliveryAddress: input.deliveryAddress,
       shippingMode: 'CONSOLIDATED',
       hasCustomizableItems: input.hasCustomizableItems,
       codEligible: safeCodEligible,
@@ -1305,10 +1699,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     if (!user) {
-      setOrders((prev) => [record, ...prev]);
+      setOrders((prev) => {
+        const next = [record, ...prev];
+        writeLocalGuestOrders(next);
+        return next;
+      });
       return record;
     }
 
+    const serializedAddr = serializeDeliveryAddressForFirestore(input.deliveryAddress);
     const path = `orders/${orderId}`;
     try {
       await setDoc(doc(db, 'orders', orderId), {
@@ -1316,6 +1715,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         customerId: record.customerId,
         customerName: record.customerName,
         destPincode: record.destPincode,
+        ...(serializedAddr ? { deliveryAddress: serializedAddr } : {}),
         shippingMode: record.shippingMode,
         hasCustomizableItems: record.hasCustomizableItems,
         codEligible: record.codEligible,
@@ -1354,7 +1754,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       estimatedDeliveryText: updates.estimatedDeliveryText.trim().slice(0, 140),
     };
     if (!user) {
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...cleaned } : o)));
+      setOrders((prev) => {
+        const next = prev.map((o) => (o.id === orderId ? { ...o, ...cleaned } : o));
+        writeLocalGuestOrders(next);
+        return next;
+      });
       return;
     }
     const path = `orders/${orderId}`;
@@ -1371,7 +1775,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const deleteAdminOrder = async (orderId: string) => {
     assertAdmin();
     if (!user) {
-      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      setOrders((prev) => {
+        const next = prev.filter((o) => o.id !== orderId);
+        writeLocalGuestOrders(next);
+        return next;
+      });
       return;
     }
     const path = `orders/${orderId}`;
@@ -1385,6 +1793,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateStorePolicy = async (policy: StorePolicy) => {
     assertAdmin();
     setStorePolicy(policy);
+    writeLocalStorePolicy(policy);
     if (!user) return;
     const path = 'storeConfig/policy';
     try {
@@ -1622,67 +2031,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const persistSubAdminRoster = async (nextMembers: SubAdminRecord[]) => {
-    const cleanMembers: SubAdminRecord[] = nextMembers.slice(0, MAX_SUB_ADMINS).map((m) => ({
-      id: m.id.slice(0, 64),
-      email: normalizeEmail(m.email).slice(0, 180),
-      displayName: m.displayName.trim().slice(0, 100),
-      roleLabel: m.roleLabel.trim().slice(0, 60) || 'Store Sub-Admin',
-      active: Boolean(m.active),
-      addedBy: PRIMARY_ADMIN_EMAIL,
-      addedAtIso: m.addedAtIso.slice(0, 40),
-    }));
-    const activeEmails = cleanMembers
-      .filter((m) => m.active)
-      .map((m) => normalizeEmail(m.email));
-
-    setSubAdmins(cleanMembers);
-    writeLocalSubAdmins(cleanMembers);
-
-    if (!user) return;
-    const path = 'adminTeam/registry';
-    try {
-      await setDoc(doc(db, 'adminTeam', 'registry'), {
-        activeEmails,
-        members: cleanMembers,
-        maxSubAdmins: MAX_SUB_ADMINS,
-        updatedBy: PRIMARY_ADMIN_EMAIL,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
-    }
-  };
-
-  const addSubAdmin = async (input: {
-    email: string;
-    displayName: string;
-    roleLabel?: string;
-  }) => {
-    assertPrimaryAdmin();
-    const validation = validateSubAdminAddition(input, subAdmins);
-    if (!validation.ok) {
-      throw new Error(validation.error);
-    }
-    await persistSubAdminRoster([...subAdmins, validation.record]);
-  };
-
-  const toggleSubAdminActive = async (subAdminId: string) => {
-    assertPrimaryAdmin();
-    const exists = subAdmins.some((m) => m.id === subAdminId);
-    if (!exists) return;
-    const nextMembers = subAdmins.map((m) =>
-      m.id === subAdminId ? { ...m, active: !m.active } : m
-    );
-    await persistSubAdminRoster(nextMembers);
-  };
-
-  const removeSubAdmin = async (subAdminId: string) => {
-    assertPrimaryAdmin();
-    const nextMembers = subAdmins.filter((m) => m.id !== subAdminId);
-    await persistSubAdminRoster(nextMembers);
-  };
-
   return (
     <AuthContext.Provider
       value={{
@@ -1691,20 +2039,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated,
         isAdmin,
         isPrimaryAdmin,
-        isSubAdmin,
         isCloudAdminSynced,
-        subAdmins,
-        subAdminNotice,
         authMethod,
         otpVerified,
         profile,
         authReady,
         authError,
+        clearAuthError: () => setAuthError(null),
         authModalOpen,
-        openAuthModal: () => setAuthModalOpen(true),
-        closeAuthModal: () => setAuthModalOpen(false),
+        openAuthModal: () => {
+          setAuthError(null);
+          setAuthModalOpen(true);
+        },
+        closeAuthModal: () => {
+          setAuthError(null);
+          setAuthModalOpen(false);
+        },
         activeWorkspaceRole,
-        setActiveWorkspaceRole,
+        setActiveWorkspaceRole: (role: Role) => {
+          setAuthError(null);
+          if (role === 'ADMIN' && !isAdmin) {
+            setActiveWorkspaceRole('CUSTOMER');
+            return;
+          }
+          if (role === 'SELLER' && !isApprovedSeller && !isAdmin) {
+            setActiveWorkspaceRole('CUSTOMER');
+            return;
+          }
+          setActiveWorkspaceRole(role);
+        },
         signInWithGoogle,
         signInWithGitHub,
         registerWithCredentials,
@@ -1716,7 +2079,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         quotes,
         sellerProducts,
         allUsers,
+        savedAddresses,
         storePolicy,
+        saveCustomerAddress,
+        deleteCustomerAddress,
+        setDefaultCustomerAddress,
         saveOrderToFirestore,
         updateOrderStatusInFirestore,
         saveCorporateQuote,
@@ -1734,9 +2101,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateStorePolicy,
         approveSellerRole,
         requestSellerOnboarding,
-        addSubAdmin,
-        toggleSubAdminActive,
-        removeSubAdmin,
       }}
     >
       {children}

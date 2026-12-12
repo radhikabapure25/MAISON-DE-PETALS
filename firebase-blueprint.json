@@ -73,6 +73,46 @@
           "minLength": 2,
           "maxLength": 120
         },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "galleryImages": {
+          "type": "array",
+          "description": "Up to 5 validated HTTPS or studio asset image URLs."
+        },
+        "variantLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "weightGrams": {
+          "type": "number"
+        },
+        "pickupPincode": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{5}$",
+          "maxLength": 6
+        },
+        "material": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "dimensions": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "careInstructions": {
+          "type": "string",
+          "maxLength": 220
+        },
         "category": {
           "type": "string",
           "enum": ["Bouquets", "Crochet", "Ceramics & Candles", "Hampers", "Keepsakes"]
@@ -154,6 +194,10 @@
           "type": "string",
           "pattern": "^[1-9][0-9]{5}$",
           "maxLength": 6
+        },
+        "deliveryAddress": {
+          "type": "object",
+          "description": "Structured Indian doorstep delivery address with recipient phone, landmark, gate instructions, and pinned coordinates."
         },
         "shippingMode": {
           "type": "string",
@@ -296,7 +340,7 @@
     },
     "StorePolicy": {
       "title": "StorePolicy",
-      "description": "Global Handicraft RTO and custom-order payment policy managed by Admins.",
+      "description": "Global Handicraft RTO and custom-order payment policy managed strictly by the Store Admin (bapureradhika6@gmail.com).",
       "type": "object",
       "properties": {
         "allowHybridDeposit": {
@@ -324,44 +368,65 @@
         "updatedAt"
       ]
     },
-    "SubAdminRegistry": {
-      "title": "SubAdminRegistry",
-      "description": "Bounded registry of up to 10 Google-authenticated Sub-Admins managed exclusively by the Primary Owner Admin (bapureradhika6@gmail.com).",
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "PII-isolated customer doorstep delivery address with Indian mobile number, landmark, gate notes, and verified map pin coordinates.",
       "type": "object",
       "properties": {
-        "activeEmails": {
-          "type": "array",
-          "description": "Bounded list of active normalized lowercase Google Sub-Admin email addresses (max 10)."
-        },
-        "members": {
-          "type": "array",
-          "description": "Bounded list of up to 10 Sub-Admin member records ({ id, email, displayName, roleLabel, active, addedBy, addedAtIso })."
-        },
-        "maxSubAdmins": {
-          "type": "number",
-          "description": "Hard cap constant (10)."
-        },
-        "updatedBy": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 180
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "pattern": "^[6-9][0-9]{9}$", "maxLength": 10 },
+        "alternatePhone": { "type": "string", "pattern": "^[6-9][0-9]{9}$", "maxLength": 10 },
+        "addressType": { "type": "string", "enum": ["HOME", "WORK", "OTHER"] },
+        "flatOrHouse": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "streetArea": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "landmark": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "locality": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "pincode": { "type": "string", "pattern": "^[1-9][0-9]{5}$", "maxLength": 6 },
+        "deliveryInstructions": { "type": "string", "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "pinSource": { "type": "string", "enum": ["GPS", "MAP_PIN", "PINCODE_CENTER"] },
+        "formattedPinAddress": { "type": "string", "maxLength": 240 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["activeEmails", "members", "maxSubAdmins", "updatedBy", "updatedAt"]
+      "required": [
+        "id",
+        "recipientName",
+        "phone",
+        "addressType",
+        "flatOrHouse",
+        "streetArea",
+        "landmark",
+        "locality",
+        "city",
+        "state",
+        "pincode",
+        "lat",
+        "lng",
+        "pinSource",
+        "isDefault",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile & multi-role assignments (CUSTOMER, SELLER, ADMIN). Readable only by owner or Admin."
+      "description": "Private user profile & multi-role assignments (CUSTOMER, SELLER, ADMIN). Readable only by owner or bapureradhika6@gmail.com."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedAddress" },
+      "description": "PII-isolated customer doorstep delivery addresses with verified map pins. Strictly accessible only to the owning user or Store Admin."
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Handcrafted catalog SKUs managed by approved sellers (own sellerId) or Admins. Publicly readable."
+      "description": "Handcrafted catalog SKUs managed by approved sellers (own sellerId) or Store Admin. Publicly readable."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
@@ -373,11 +438,11 @@
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StorePolicy" },
-      "description": "Platform RTO and shipping configuration readable by storefront and writable strictly by Admins."
+      "description": "Platform RTO and shipping configuration readable by storefront and writable strictly by Store Admin (bapureradhika6@gmail.com)."
     },
     "/adminTeam/{docId}": {
-      "schema": { "$ref": "#/entities/SubAdminRegistry" },
-      "description": "Private Sub-Admin roster (/adminTeam/registry, max 10 Google accounts). Writable strictly by Primary Admin; readable only by Primary Admin or active Google Sub-Admins."
+      "schema": { "type": "object" },
+      "description": "Deprecated and permanently locked (allow read, write: if false). Admin access is strictly single-email (bapureradhika6@gmail.com)."
     }
   }
 }

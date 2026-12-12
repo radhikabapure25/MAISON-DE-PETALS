@@ -1,12 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   CreditCard,
+  ExternalLink,
+  MapPin,
   Minus,
+  Navigation,
   Package,
+  Phone,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Truck,
   X,
@@ -16,6 +23,14 @@ import {
   formatInr,
   isValidIndianPincode,
 } from '../domain/commerce';
+import {
+  buildGoogleMapsPinUrl,
+  formatFullDeliveryAddress,
+  normalizeIndianPhone,
+  resolveIndiaPinHubCoordinates,
+  validateDeliveryAddress,
+} from '../domain/addressAndMedia';
+import { computeIndianPincodeServiceability } from '../domain/logistics';
 import { getPaymentRailLabel } from '../domain/paymentRails';
 import {
   createPaymentOrder,
@@ -26,21 +41,27 @@ import {
   calculateSaturdayDiscountInr,
   type SaturdayOfferStatus,
 } from '../domain/saturdayOffers';
+import { saveOrderEnrichmentMeta } from '../domain/orderTracking';
+import { AddressPinPicker } from './AddressPinPicker';
 import { PincodeChecker } from './PincodeChecker';
 import { PaymentGatewayModal, type GatewaySessionData } from './PaymentGatewayModal';
 import { useAuth } from '../context/AuthContext';
 import type {
   CartLineItem,
+  DeliveryAddress,
   OrderRecord,
   PaymentMethod,
   PaymentRail,
   PinCodeServiceability,
+  Product,
+  SavedAddressRecord,
   ShippingMode,
 } from '../domain/types';
 
 interface CartDrawerProps {
   open: boolean;
   items: CartLineItem[];
+  catalogProducts: Product[];
   pincode: string;
   pinInfo: PinCodeServiceability | null;
   onPincodeChecked: (pincode: string, info: PinCodeServiceability) => void;
@@ -48,6 +69,8 @@ interface CartDrawerProps {
   onUpdateQty: (compositeKey: string, delta: number) => void;
   onRemoveItem: (compositeKey: string) => void;
   onClearCart: () => void;
+  onQuickAddProduct: (product: Product) => void;
+  onInspectProduct: (product: Product) => void;
   onOpenWorkspace: () => void;
   saturdayOffer: SaturdayOfferStatus;
 }
@@ -56,11 +79,42 @@ interface PendingCheckoutContext {
   orderNumber: string;
   buyerName: string;
   activePin: string;
+  deliveryAddress: DeliveryAddress;
+  shouldSaveAddress: boolean;
   shippingMode: ShippingMode;
   effectivePaymentMethod: PaymentMethod;
   evaluation: ReturnType<typeof evaluateCartFulfillmentAndCod>;
   upfrontPaidInr: number;
   codBalanceInr: number;
+  saturdayDiscountInr?: number;
+  pinInfo?: PinCodeServiceability | null;
+}
+
+function createInitialDeliveryAddress(
+  pincode: string,
+  pinInfo: PinCodeServiceability | null,
+  recipientName: string,
+  phone: string
+): DeliveryAddress {
+  const cleanPin = isValidIndianPincode(pincode.trim()) ? pincode.trim() : '400001';
+  const hub = resolveIndiaPinHubCoordinates(cleanPin);
+  return {
+    recipientName: recipientName.trim(),
+    phone: normalizeIndianPhone(phone).digits,
+    alternatePhone: '',
+    addressType: 'HOME',
+    flatOrHouse: '',
+    streetArea: '',
+    landmark: '',
+    locality: '',
+    city: pinInfo?.city || hub.city,
+    state: pinInfo?.state || hub.state,
+    pincode: cleanPin,
+    deliveryInstructions: '',
+    lat: hub.lat,
+    lng: hub.lng,
+    pinSource: 'PINCODE_CENTER',
+  };
 }
 
 function loadRazorpayCheckoutScript(): Promise<boolean> {
@@ -73,7 +127,13 @@ function loadRazorpayCheckoutScript(): Promise<boolean> {
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
     script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
+    script.onerror = () => {
+      console.error('[Razorpay Checkout.js Load Error]', {
+        src: script.src,
+        message: 'Failed to load Razorpay Checkout.js script (blocked by network or ad-blocker).',
+      });
+      resolve(false);
+    };
     document.body.appendChild(script);
   });
 }
@@ -81,6 +141,7 @@ function loadRazorpayCheckoutScript(): Promise<boolean> {
 export function CartDrawer({
   open,
   items,
+  catalogProducts,
   pincode,
   pinInfo,
   onPincodeChecked,
@@ -88,6 +149,8 @@ export function CartDrawer({
   onUpdateQty,
   onRemoveItem,
   onClearCart,
+  onQuickAddProduct,
+  onInspectProduct,
   onOpenWorkspace,
   saturdayOffer,
 }: CartDrawerProps) {
@@ -97,15 +160,27 @@ export function CartDrawer({
     isAuthenticated,
     profile,
     storePolicy,
+    savedAddresses,
+    saveCustomerAddress,
     saveOrderToFirestore,
     openAuthModal,
   } = useAuth();
+  const [drawerStep, setDrawerStep] = useState<'bag' | 'checkout'>('bag');
+  const [justAddedNotice, setJustAddedNotice] = useState<string | null>(null);
   const [shippingMode, setShippingMode] = useState<ShippingMode>('CONSOLIDATED');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PREPAID_RAZORPAY');
-  const [customerName, setCustomerName] = useState(
-    profile?.displayName || user?.displayName || credentialUser?.displayName || ''
+  const defaultName = profile?.displayName || user?.displayName || credentialUser?.displayName || '';
+  const defaultPhone = credentialUser?.phone || '';
+  const [deliveryAddress, setDeliveryAddress] = useState<DeliveryAddress>(() =>
+    createInitialDeliveryAddress(pincode, pinInfo, defaultName, defaultPhone)
   );
-  const userEditedNameRef = useRef(false);
+  const [selectedSavedAddressId, setSelectedSavedAddressId] = useState<string | null>(null);
+  const [showAddressForm, setShowAddressForm] = useState<boolean>(savedAddresses.length === 0);
+  const [saveAddressForFuture, setSaveAddressForFuture] = useState<boolean>(true);
+  const [addressErrors, setAddressErrors] = useState<
+    Partial<Record<keyof DeliveryAddress, string>>
+  >({});
+  const userEditedAddressRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
@@ -114,13 +189,86 @@ export function CartDrawer({
   const [gatewaySession, setGatewaySession] = useState<GatewaySessionData | null>(null);
   const [pendingContext, setPendingContext] = useState<PendingCheckoutContext | null>(null);
 
-  // Pre-fill recipient name when user signs in, without overwriting manual edits
+  // Always start on the 'bag' discovery step when opening the drawer so shoppers see complementary products before checkout
+  useEffect(() => {
+    if (open) {
+      setDrawerStep('bag');
+    }
+  }, [open]);
+
+  // Auto-select default saved address if available and user has not manually edited fields
+  useEffect(() => {
+    if (savedAddresses.length === 0) {
+      setSelectedSavedAddressId(null);
+      setShowAddressForm(true);
+      return;
+    }
+    if (!userEditedAddressRef.current && !selectedSavedAddressId) {
+      const preferred = savedAddresses.find((a) => a.isDefault) ?? savedAddresses[0];
+      if (preferred) {
+        setSelectedSavedAddressId(preferred.id);
+        setShowAddressForm(false);
+        setDeliveryAddress({
+          recipientName: preferred.recipientName,
+          phone: preferred.phone,
+          alternatePhone: preferred.alternatePhone,
+          addressType: preferred.addressType,
+          flatOrHouse: preferred.flatOrHouse,
+          streetArea: preferred.streetArea,
+          landmark: preferred.landmark,
+          locality: preferred.locality,
+          city: preferred.city,
+          state: preferred.state,
+          pincode: preferred.pincode,
+          deliveryInstructions: preferred.deliveryInstructions,
+          lat: preferred.lat,
+          lng: preferred.lng,
+          pinSource: preferred.pinSource,
+        });
+        if (isValidIndianPincode(preferred.pincode) && preferred.pincode !== pincode) {
+          onPincodeChecked(
+            preferred.pincode,
+            computeIndianPincodeServiceability(preferred.pincode)
+          );
+        }
+      }
+    }
+  }, [savedAddresses, selectedSavedAddressId, pincode, onPincodeChecked]);
+
+  // Pre-fill recipient name / phone when user signs in, without overwriting manual edits
   useEffect(() => {
     const knownName = profile?.displayName || user?.displayName || credentialUser?.displayName || '';
-    if (knownName && !userEditedNameRef.current) {
-      setCustomerName(knownName);
+    const knownPhone = normalizeIndianPhone(credentialUser?.phone || '').digits;
+    if (!userEditedAddressRef.current && (knownName || knownPhone)) {
+      setDeliveryAddress((prev) => ({
+        ...prev,
+        recipientName: prev.recipientName || knownName,
+        phone: prev.phone || knownPhone,
+      }));
     }
-  }, [profile?.displayName, user?.displayName, credentialUser?.displayName]);
+  }, [profile?.displayName, user?.displayName, credentialUser?.displayName, credentialUser?.phone]);
+
+  // Sync top-level PIN checker changes into delivery address if user changed PIN outside the form
+  useEffect(() => {
+    const cleanPin = pincode.trim();
+    if (!isValidIndianPincode(cleanPin)) return;
+    setDeliveryAddress((prev) => {
+      if (prev.pincode === cleanPin) return prev;
+      const hub = resolveIndiaPinHubCoordinates(cleanPin);
+      return {
+        ...prev,
+        pincode: cleanPin,
+        city: pinInfo?.city || prev.city || hub.city,
+        state: pinInfo?.state || prev.state || hub.state,
+        ...(prev.pinSource === 'PINCODE_CENTER' ? { lat: hub.lat, lng: hub.lng } : {}),
+      };
+    });
+  }, [pincode, pinInfo?.city, pinInfo?.state]);
+
+  // Clear transient checkout error whenever drawer closes or cart/payment choices change
+  useEffect(() => {
+    setCheckoutError(null);
+  }, [open, drawerStep, paymentMethod, shippingMode, pincode, items.length]);
 
   // Close drawer on Escape key (unless payment gateway modal is on top)
   useEffect(() => {
@@ -129,6 +277,7 @@ export function CartDrawer({
       if (e.key === 'Escape') {
         setConfirmedOrder(null);
         setConfirmedPaymentBadge(null);
+        setCheckoutError(null);
         onClose();
       }
     };
@@ -168,6 +317,26 @@ export function CartDrawer({
       ? 'PREPAID_RAZORPAY'
       : paymentMethod;
 
+  // Suggest complementary products not already in the shopper's bag
+  const recommendedProducts = useMemo(() => {
+    const inBagIds = new Set(items.map((i) => i.productId));
+    const inBagCategories = new Set(
+      items
+        .map((i) => catalogProducts.find((p) => p.id === i.productId)?.category)
+        .filter(Boolean)
+    );
+    const available = catalogProducts.filter((p) => p.active !== false && !inBagIds.has(p.id));
+    // Prioritize complementary categories first so bouquets pair with candles/crochet/keepsakes
+    const complementary = available.filter((p) => !inBagCategories.has(p.category));
+    const sameCategory = available.filter((p) => inBagCategories.has(p.category));
+    return [...complementary, ...sameCategory].slice(0, 4);
+  }, [catalogProducts, items]);
+
+  const freeShippingRemaining = Math.max(
+    0,
+    storePolicy.freeShippingThresholdInr - evaluation.subtotalInr
+  );
+
   if (!open) return null;
 
   const finalizeOrderRecord = async (
@@ -180,18 +349,72 @@ export function CartDrawer({
         ? `2 Parcels: Ready by ${ctx.evaluation.split.readyToShipDateLabel} · Custom by ${ctx.evaluation.split.madeToOrderDateLabel}`
         : `All together by ${ctx.evaluation.consolidated.estimatedDateLabel}`;
 
+    const safeTotal = Math.max(1, Math.round(ctx.evaluation.grandTotalInr));
+    const safeUpfront = Math.max(0, Math.min(safeTotal, Math.round(ctx.upfrontPaidInr)));
+    const safeCodBalance = Math.max(0, Math.min(safeTotal, Math.round(ctx.codBalanceInr)));
+
+    // Persist rich item snapshots, thumbnails, doorstep address & payment ref locally for Flipkart-style Order Details
+    saveOrderEnrichmentMeta(ctx.orderNumber, {
+      paymentRailLabel: paidRailLabel,
+      paymentRef,
+      shippingFeeInr: ctx.evaluation.activeShippingFeeInr,
+      saturdayDiscountInr: ctx.saturdayDiscountInr ?? 0,
+      courierName: ctx.pinInfo?.courierName || pinInfo?.courierName || 'Shiprocket Air (Blue Dart)',
+      destCityState: `${ctx.deliveryAddress.city}, ${ctx.deliveryAddress.state}`,
+      deliveryAddress: ctx.deliveryAddress,
+      itemsSnapshot: items.map((item) => {
+        const notes: string[] = [];
+        if (item.customizationPayload.engravingText) {
+          notes.push(`Engraving: "${item.customizationPayload.engravingText}"`);
+        }
+        if (item.customizationPayload.ribbonColor) {
+          notes.push(`Ribbon: ${item.customizationPayload.ribbonColor}`);
+        }
+        if (item.customizationPayload.giftNote) {
+          notes.push(`Note: "${item.customizationPayload.giftNote}"`);
+        }
+        if (item.customizationPayload.uploadedPhotoName) {
+          notes.push(`Custom Photo: ${item.customizationPayload.uploadedPhotoName}`);
+        }
+        if (item.giftBoxName) {
+          notes.push(`Box: ${item.giftBoxName}`);
+        }
+        return {
+          productId: item.productId,
+          title: item.title,
+          variantLabel: item.variantLabel,
+          imageUrl: item.imageUrl,
+          quantity: item.quantity,
+          unitPriceInr: item.unitPriceInr,
+          sellerName: item.sellerName,
+          personalizationNote: notes.length > 0 ? notes.join(' · ') : undefined,
+        };
+      }),
+    });
+
+    if (ctx.shouldSaveAddress) {
+      try {
+        await saveCustomerAddress(ctx.deliveryAddress, {
+          isDefault: savedAddresses.length === 0,
+        });
+      } catch (err) {
+        console.error('[Checkout Auto-Save Address Error]', err);
+      }
+    }
+
     const saved = await saveOrderToFirestore({
       orderNumber: ctx.orderNumber,
       customerId: user?.uid || credentialUser?.uid || 'guest',
       customerName: ctx.buyerName,
       destPincode: ctx.activePin,
+      deliveryAddress: ctx.deliveryAddress,
       shippingMode: ctx.shippingMode,
       hasCustomizableItems: ctx.evaluation.hasCustomizableOrGiftBox,
       codEligible: ctx.evaluation.codEligible,
       paymentMethod: ctx.effectivePaymentMethod,
-      totalInr: ctx.evaluation.grandTotalInr,
-      upfrontPaidInr: ctx.upfrontPaidInr,
-      codBalanceInr: ctx.codBalanceInr,
+      totalInr: safeTotal,
+      upfrontPaidInr: safeUpfront,
+      codBalanceInr: safeCodBalance,
       itemCount: items.reduce((sum, i) => sum + i.quantity, 0),
       itemSummary: items
         .map(
@@ -217,27 +440,59 @@ export function CartDrawer({
     onClearCart();
   };
 
+  const handleSelectSavedAddress = (saved: SavedAddressRecord) => {
+    userEditedAddressRef.current = true;
+    setSelectedSavedAddressId(saved.id);
+    setShowAddressForm(false);
+    setAddressErrors({});
+    setCheckoutError(null);
+    setDeliveryAddress({
+      recipientName: saved.recipientName,
+      phone: saved.phone,
+      alternatePhone: saved.alternatePhone,
+      addressType: saved.addressType,
+      flatOrHouse: saved.flatOrHouse,
+      streetArea: saved.streetArea,
+      landmark: saved.landmark,
+      locality: saved.locality,
+      city: saved.city,
+      state: saved.state,
+      pincode: saved.pincode,
+      deliveryInstructions: saved.deliveryInstructions,
+      lat: saved.lat,
+      lng: saved.lng,
+      pinSource: saved.pinSource,
+    });
+    if (isValidIndianPincode(saved.pincode)) {
+      onPincodeChecked(saved.pincode, computeIndianPincodeServiceability(saved.pincode));
+    }
+  };
+
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setCheckoutError(null);
+    setAddressErrors({});
 
-    const activePin = pincode.trim();
-    if (!isValidIndianPincode(activePin)) {
-      setCheckoutError('Please type a valid 6-digit Indian PIN code.');
+    const addrCheck = validateDeliveryAddress(deliveryAddress);
+    if (!addrCheck.valid || !addrCheck.sanitized) {
+      setAddressErrors(addrCheck.errors);
+      setShowAddressForm(true);
+      const firstError =
+        Object.values(addrCheck.errors)[0] ||
+        'Please complete all doorstep address fields and verify your delivery pin.';
+      setCheckoutError(firstError);
       return;
     }
 
-    const buyerName = (
-      customerName ||
-      profile?.displayName ||
-      user?.displayName ||
-      credentialUser?.displayName ||
-      ''
-    ).trim();
-    if (buyerName.length < 2) {
-      setCheckoutError('Please enter the name of the person receiving this gift.');
-      return;
+    const sanitizedAddress = addrCheck.sanitized;
+    const activePin = sanitizedAddress.pincode;
+    const buyerName = sanitizedAddress.recipientName;
+    if (activePin !== pincode) {
+      onPincodeChecked(activePin, computeIndianPincodeServiceability(activePin));
     }
+
+    const shouldSaveAddress =
+      saveAddressForFuture && (showAddressForm || !selectedSavedAddressId);
 
     setSubmitting(true);
     try {
@@ -247,6 +502,7 @@ export function CartDrawer({
       if (effectivePaymentMethod === 'COD') {
         const result = await validateCheckoutOrder({
           pincode: activePin,
+          deliveryAddress: sanitizedAddress,
           shippingMode: activeShippingMode,
           paymentMethod: 'COD',
           saturdayPreview: saturdayOffer.isPreviewMode,
@@ -264,11 +520,15 @@ export function CartDrawer({
             orderNumber: data.orderNumber,
             buyerName,
             activePin,
+            deliveryAddress: sanitizedAddress,
+            shouldSaveAddress,
             shippingMode: activeShippingMode,
             effectivePaymentMethod: 'COD',
             evaluation: data.evaluation,
             upfrontPaidInr: data.upfrontPaidInr,
             codBalanceInr: data.codBalanceInr,
+            saturdayDiscountInr: data.saturdayDiscountInr,
+            pinInfo: data.pinInfo,
           },
           'Cash on Delivery'
         );
@@ -278,6 +538,7 @@ export function CartDrawer({
       // Online or Hybrid 30% UPI order -> Create verified Razorpay / sandbox order
       const payResult = await createPaymentOrder({
         pincode: activePin,
+        deliveryAddress: sanitizedAddress,
         shippingMode: activeShippingMode,
         paymentMethod: effectivePaymentMethod,
         saturdayPreview: saturdayOffer.isPreviewMode,
@@ -285,6 +546,11 @@ export function CartDrawer({
         items,
       });
       if (!payResult.ok) {
+        console.error('[Razorpay / Checkout Create Order Error]', {
+          pincode: activePin,
+          paymentMethod: effectivePaymentMethod,
+          error: payResult.error,
+        });
         setCheckoutError(payResult.error || 'Could not start payment checkout.');
         return;
       }
@@ -295,11 +561,15 @@ export function CartDrawer({
         orderNumber: payData.orderNumber,
         buyerName,
         activePin,
+        deliveryAddress: sanitizedAddress,
+        shouldSaveAddress,
         shippingMode: activeShippingMode,
         effectivePaymentMethod,
         evaluation: payData.evaluation,
         upfrontPaidInr: payData.upfrontPaidInr,
         codBalanceInr: payData.codBalanceInr,
+        saturdayDiscountInr: payData.saturdayDiscountInr,
+        pinInfo: payData.pinInfo,
       };
       setPendingContext(ctx);
 
@@ -317,7 +587,7 @@ export function CartDrawer({
 
         if (!scriptLoaded || !RazorpayCtor) {
           setCheckoutError(
-            'Could not load Razorpay Checkout (checkout.razorpay.com). Please check your internet connection or ad-blocker and try again.'
+            'Could not load Razorpay Checkout (checkout.razorpay.com). Please disable ad-blockers or check your connection and try again.'
           );
           return;
         }
@@ -331,6 +601,7 @@ export function CartDrawer({
           order_id: payData.razorpayOrderId,
           prefill: {
             name: buyerName,
+            contact: `+91${sanitizedAddress.phone}`,
             email: profile?.email || user?.email || credentialUser?.email || undefined,
           },
           theme: { color: '#8B6D62' },
@@ -344,21 +615,41 @@ export function CartDrawer({
             razorpay_payment_id: string;
             razorpay_signature: string;
           }) => {
-            const verifyResult = await verifyPaymentOrder({
-              razorpayOrderId: response.razorpay_order_id,
-              razorpayPaymentId: response.razorpay_payment_id,
-              razorpaySignature: response.razorpay_signature,
-              paymentRail: 'RAZORPAY_EXPRESS',
-            });
-            if (!verifyResult.ok) {
-              setCheckoutError(verifyResult.error || 'Payment verification failed.');
-              return;
+            try {
+              const verifyResult = await verifyPaymentOrder({
+                razorpayOrderId: response.razorpay_order_id,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpaySignature: response.razorpay_signature,
+                paymentRail: 'RAZORPAY_EXPRESS',
+              });
+              if (!verifyResult.ok) {
+                console.error('[Razorpay Live Verify Error]', {
+                  orderId: response.razorpay_order_id,
+                  error: verifyResult.error,
+                });
+                setCheckoutError(verifyResult.error || 'Payment verification failed.');
+                return;
+              }
+              await finalizeOrderRecord(ctx, 'Razorpay Verified', verifyResult.data.paymentId);
+            } catch (err) {
+              console.error('[Razorpay Live Handler Exception]', {
+                orderId: response.razorpay_order_id,
+                message: err instanceof Error ? err.message : String(err),
+              });
+              setCheckoutError(
+                err instanceof Error
+                  ? err.message
+                  : 'Payment was received, but saving the order failed. Please contact support with your payment ID.'
+              );
             }
-            await finalizeOrderRecord(ctx, 'Razorpay Verified', verifyResult.data.paymentId);
           },
         });
         if (typeof rzp.on === 'function') {
           rzp.on('payment.failed', (resp) => {
+            console.error('[Razorpay Payment Failed Event]', {
+              orderNumber: payData.orderNumber,
+              description: resp?.error?.description,
+            });
             setCheckoutError(
               resp?.error?.description || 'Payment did not go through. Please try another method or retry.'
             );
@@ -378,6 +669,11 @@ export function CartDrawer({
         upiUri: payData.upiUri,
       });
     } catch (err) {
+      console.error('[Checkout / Payment Exception]', {
+        pincode: activePin,
+        paymentMethod: effectivePaymentMethod,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setCheckoutError(err instanceof Error ? err.message : 'Unable to start checkout right now.');
     } finally {
       setSubmitting(false);
@@ -414,13 +710,32 @@ export function CartDrawer({
       >
         <div className="bg-[#FFFDFB] dark:bg-[#1E1715] w-full max-w-xl h-full flex flex-col shadow-2xl border-l border-[#E8DDD3] dark:border-[#3D312C] text-[#4A3731] dark:text-[#F9F2EC]">
           <div className="px-6 py-4 border-b border-[#E8DDD3] dark:border-[#3A2E29] flex items-center justify-between">
-            <div>
-              <h2 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                Your Gift Bag
-              </h2>
-              <p className="text-xs text-[#786259] dark:text-[#C9B7AE] tabular-nums">
-                {items.reduce((s, i) => s + i.quantity, 0)} items · GPay, PhonePe, Paytm, Cards &amp; Razorpay
-              </p>
+            <div className="flex items-center gap-2.5">
+              {!confirmedOrder && items.length > 0 && drawerStep === 'checkout' && (
+                <button
+                  type="button"
+                  onClick={() => setDrawerStep('bag')}
+                  aria-label="Back to bag and gift suggestions"
+                  className="p-1.5 rounded-full border border-[#E8DDD3] dark:border-[#3D312C] text-[#786259] dark:text-[#C9B7AE] hover:text-[#4A3731] dark:hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <div>
+                <h2 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                  {confirmedOrder
+                    ? 'Order Confirmed'
+                    : drawerStep === 'checkout' && items.length > 0
+                    ? 'Delivery & Payment'
+                    : 'Your Gift Bag'}
+                </h2>
+                <p className="text-xs text-[#786259] dark:text-[#C9B7AE] tabular-nums">
+                  {items.reduce((s, i) => s + i.quantity, 0)} items ·{' '}
+                  {drawerStep === 'checkout'
+                    ? 'Step 2 of 2 · GPay, PhonePe, Paytm, Cards & Razorpay'
+                    : 'Step 1 of 2 · Review items or pair another gift'}
+                </p>
+              </div>
             </div>
             <button
               type="button"
@@ -448,12 +763,60 @@ export function CartDrawer({
                     </h3>
                   </div>
                 </div>
-                <div className="text-sm text-[#4A3731] dark:text-[#F1E6DF] space-y-1.5 border-t border-[#E8DDD3] dark:border-[#42342E] pt-4">
+                <div className="text-sm text-[#4A3731] dark:text-[#F1E6DF] space-y-2 border-t border-[#E8DDD3] dark:border-[#42342E] pt-4">
                   <p>
                     <span className="text-[#786259] dark:text-[#C9B7AE]">Sending to:</span>{' '}
-                    {confirmedOrder.customerName} (PIN{' '}
-                    <span className="font-mono">{confirmedOrder.destPincode}</span>)
+                    <strong>{confirmedOrder.deliveryAddress?.recipientName || confirmedOrder.customerName}</strong>
+                    {confirmedOrder.deliveryAddress?.phone ? (
+                      <span className="font-mono text-xs ml-1.5">
+                        (+91 {confirmedOrder.deliveryAddress.phone})
+                      </span>
+                    ) : null}
                   </p>
+                  {confirmedOrder.deliveryAddress ? (
+                    <div className="rounded-xl bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] p-3 text-xs space-y-1">
+                      <p className="font-medium text-[#4A3731] dark:text-[#F9F2EC]">
+                        {formatFullDeliveryAddress(confirmedOrder.deliveryAddress)}
+                      </p>
+                      <p className="text-[#786259] dark:text-[#C9B7AE]">
+                        Landmark: {confirmedOrder.deliveryAddress.landmark}
+                        {confirmedOrder.deliveryAddress.deliveryInstructions
+                          ? ` · Note: ${confirmedOrder.deliveryAddress.deliveryInstructions}`
+                          : ''}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                        <span className="inline-flex items-center gap-1 font-mono text-emerald-700 dark:text-emerald-400">
+                          <Navigation className="w-3 h-3" />
+                          Pin {confirmedOrder.deliveryAddress.lat.toFixed(5)},{' '}
+                          {confirmedOrder.deliveryAddress.lng.toFixed(5)}
+                        </span>
+                        {buildGoogleMapsPinUrl(
+                          confirmedOrder.deliveryAddress.lat,
+                          confirmedOrder.deliveryAddress.lng
+                        ) && (
+                          <a
+                            href={
+                              buildGoogleMapsPinUrl(
+                                confirmedOrder.deliveryAddress.lat,
+                                confirmedOrder.deliveryAddress.lng
+                              ) ?? undefined
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-[#8B6D62] dark:text-[#E5C9BC] hover:underline"
+                          >
+                            Open Pinned Location
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <p>
+                      <span className="text-[#786259] dark:text-[#C9B7AE]">PIN:</span>{' '}
+                      <span className="font-mono">{confirmedOrder.destPincode}</span>
+                    </p>
+                  )}
                   <p>
                     <span className="text-[#786259] dark:text-[#C9B7AE]">Delivery Date:</span>{' '}
                     {confirmedOrder.estimatedDeliveryText}
@@ -645,10 +1008,127 @@ export function CartDrawer({
                   ))}
                 </ul>
 
+                {/* STEP 1 (BAG): Free Shipping Meter + Complementary Product Offers */}
+                {drawerStep === 'bag' && (
+                  <div className="space-y-4">
+                    {/* Free Shipping Progress Bar */}
+                    <div className="rounded-2xl border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FAF5F0] dark:bg-[#241C19] p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-[#4A3731] dark:text-[#F9F2EC]">
+                          {freeShippingRemaining > 0
+                            ? `Add ${formatInr(freeShippingRemaining)} more to unlock FREE pan-India shipping`
+                            : 'You unlocked FREE pan-India shipping!'}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#8B6D62] dark:text-[#D6B8AA]">
+                          {formatInr(evaluation.subtotalInr)} / {formatInr(storePolicy.freeShippingThresholdInr)}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-[#E8DDD3] dark:bg-[#3A2E29] overflow-hidden">
+                        <div
+                          className="h-full bg-[#8B6D62] dark:bg-[#D6B8AA] transition-all duration-300"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              storePolicy.freeShippingThresholdInr > 0
+                                ? (evaluation.subtotalInr / storePolicy.freeShippingThresholdInr) * 100
+                                : 100
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {justAddedNotice && (
+                      <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{justAddedNotice}</span>
+                      </div>
+                    )}
+
+                    {/* Complementary Product Offers Shelf */}
+                    {recommendedProducts.length > 0 && (
+                      <div className="space-y-2.5" aria-label="Complete your gift suggestions">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC] inline-flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-[#8B6D62] dark:text-[#D6B8AA]" />
+                            Complete Your Gift · Pairs Beautifully With
+                          </p>
+                          <span className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
+                            Ships in the same box
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {recommendedProducts.map((rec) => (
+                            <div
+                              key={rec.id}
+                              className="flex items-center gap-2.5 p-2.5 rounded-2xl border border-[#E8DDD3] dark:border-[#3D312C] bg-[#FFFDFB] dark:bg-[#241C19] hover:border-[#C4A295] transition-colors"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  onInspectProduct(rec);
+                                }}
+                                aria-label={`Inspect ${rec.title}`}
+                                className="w-14 h-14 rounded-xl overflow-hidden bg-[#F4ECE4] dark:bg-[#2E2420] shrink-0 cursor-pointer"
+                              >
+                                <img
+                                  src={rec.imageUrl}
+                                  alt={rec.title}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC] truncate">
+                                  {rec.title}
+                                </p>
+                                <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
+                                  {rec.category} ·{' '}
+                                  <span className="font-mono font-semibold text-[#8B6D62] dark:text-[#E5C9BC]">
+                                    {formatInr(rec.variants[0]?.priceInr ?? 0)}
+                                  </span>
+                                </p>
+                                <div className="mt-1.5 flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onQuickAddProduct(rec);
+                                      setJustAddedNotice(`Added ${rec.title} to your bag.`);
+                                      window.setTimeout(() => setJustAddedNotice(null), 2500);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    Add to Bag
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onInspectProduct(rec);
+                                    }}
+                                    className="text-[11px] font-medium text-[#786259] dark:text-[#C9B7AE] hover:underline cursor-pointer"
+                                  >
+                                    View
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* STEP 2 (CHECKOUT): Pin-Code, Doorstep Address & Map Pinning, Mixed Cart, Payment */}
+                {drawerStep === 'checkout' && (
+                  <>
                 {/* Pin-Code Delivery ETA */}
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                    1. Where should we deliver? (Enter 6-digit PIN)
+                    1. Check Delivery PIN &amp; Pin Your Exact Doorstep Location
                   </p>
                   <PincodeChecker
                     pincode={pincode}
@@ -659,6 +1139,138 @@ export function CartDrawer({
                     compact
                   />
                 </div>
+
+                {/* Accurate-to-the-Stone Saved Addresses + Interactive Map Pin Form */}
+                <form id="checkout-form" onSubmit={handleCheckout} className="space-y-3" noValidate>
+                  {savedAddresses.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC] inline-flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-[#8B6D62] dark:text-[#D6B8AA]" />
+                          Saved Delivery Addresses
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (showAddressForm) {
+                              const fallback =
+                                savedAddresses.find((a) => a.id === selectedSavedAddressId) ??
+                                savedAddresses[0];
+                              if (fallback) handleSelectSavedAddress(fallback);
+                            } else {
+                              userEditedAddressRef.current = true;
+                              setSelectedSavedAddressId(null);
+                              setShowAddressForm(true);
+                              setDeliveryAddress(
+                                createInitialDeliveryAddress(
+                                  pincode,
+                                  pinInfo,
+                                  defaultName,
+                                  defaultPhone
+                                )
+                              );
+                            }
+                          }}
+                          className="text-[11px] font-semibold text-[#8B6D62] dark:text-[#E5C9BC] hover:underline cursor-pointer"
+                        >
+                          {showAddressForm ? 'Use Saved Address' : '+ Add / Pin New Address'}
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {savedAddresses.map((addr) => {
+                          const isSelected = !showAddressForm && selectedSavedAddressId === addr.id;
+                          return (
+                            <div
+                              key={addr.id}
+                              className={`p-3 rounded-2xl border text-xs transition-colors ${
+                                isSelected
+                                  ? 'bg-[#FAF5F0] dark:bg-[#2A211D] border-[#8B6D62] dark:border-[#D6B8AA] ring-1 ring-[#8B6D62]'
+                                  : 'bg-[#FFFDFB] dark:bg-[#241C19] border-[#E8DDD3] dark:border-[#3D312C]'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectSavedAddress(addr)}
+                                  className="text-left flex-1 space-y-1 cursor-pointer"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                                      {addr.recipientName}
+                                    </span>
+                                    <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-[#F4ECE4] dark:bg-[#332824] text-[#8B6D62] dark:text-[#E5C9BC]">
+                                      {addr.addressType}
+                                    </span>
+                                    {addr.isDefault && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
+                                        Default
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[#5E4942] dark:text-[#DFCFC6] leading-snug">
+                                    {formatFullDeliveryAddress(addr)}
+                                  </p>
+                                  <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE] inline-flex flex-wrap items-center gap-2">
+                                    <span className="inline-flex items-center gap-1 font-mono">
+                                      <Phone className="w-3 h-3" /> +91 {addr.phone}
+                                    </span>
+                                    <span>· Landmark: {addr.landmark}</span>
+                                    <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                                      · Pin {addr.lat.toFixed(4)}, {addr.lng.toFixed(4)}
+                                    </span>
+                                  </p>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleSelectSavedAddress(addr);
+                                    setShowAddressForm(true);
+                                  }}
+                                  className="text-[11px] font-medium text-[#786259] dark:text-[#C9B7AE] hover:underline shrink-0 cursor-pointer"
+                                >
+                                  Edit / Re-pin
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {showAddressForm && (
+                    <AddressPinPicker
+                      value={deliveryAddress}
+                      onChange={(next) => {
+                        userEditedAddressRef.current = true;
+                        setDeliveryAddress(next);
+                        if (Object.keys(addressErrors).length > 0) {
+                          setAddressErrors({});
+                        }
+                      }}
+                      errors={addressErrors}
+                      onPincodeCommit={(nextPin) => {
+                        if (isValidIndianPincode(nextPin)) {
+                          onPincodeChecked(nextPin, computeIndianPincodeServiceability(nextPin));
+                        }
+                      }}
+                      compact
+                      showSaveCheckbox
+                      saveAddressChecked={saveAddressForFuture}
+                      onToggleSaveAddress={setSaveAddressForFuture}
+                    />
+                  )}
+
+                  {checkoutError && (
+                    <div
+                      role="alert"
+                      className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2.5"
+                    >
+                      {checkoutError}
+                    </div>
+                  )}
+                </form>
 
                 {/* Mixed Cart Fulfillment Policy */}
                 {evaluation.isMixedCart && (
@@ -820,35 +1432,8 @@ export function CartDrawer({
                   </div>
                 </div>
 
-                {/* Recipient Name */}
-                <form id="checkout-form" onSubmit={handleCheckout} className="space-y-3">
-                  <div>
-                    <label
-                      htmlFor="checkout-recipient"
-                      className="block text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC] mb-1"
-                    >
-                      3. Name of Person Receiving the Gift
-                    </label>
-                    <input
-                      id="checkout-recipient"
-                      type="text"
-                      required
-                      value={customerName}
-                      onChange={(e) => {
-                        userEditedNameRef.current = true;
-                        setCustomerName(e.target.value);
-                      }}
-                      placeholder="e.g. Ananya Deshmukh"
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF5F0] dark:bg-[#191311] text-[#4A3731] dark:text-[#F9F2EC] border border-[#E8DDD3] dark:border-[#3D312C] rounded-xl focus:outline-none focus:border-[#8B6D62] dark:focus:border-[#D6B8AA]"
-                    />
-                  </div>
-
-                  {checkoutError && (
-                    <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2.5">
-                      {checkoutError}
-                    </div>
-                  )}
-                </form>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -886,21 +1471,41 @@ export function CartDrawer({
                 </div>
               </div>
 
-              <button
-                type="submit"
-                form="checkout-form"
-                disabled={submitting}
-                className="w-full py-3 text-sm font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                {submitting
-                  ? 'Opening Secure Payment…'
-                  : effectivePaymentMethod === 'HYBRID_30_70'
-                  ? `Pay ${formatInr(evaluation.hybridDepositInr)} Now via GPay / UPI / Card`
-                  : effectivePaymentMethod === 'COD'
-                  ? `Place Cash on Delivery Order · ${formatInr(evaluation.grandTotalInr)}`
-                  : `Continue to Payment (${formatInr(evaluation.grandTotalInr)})`}
-              </button>
+              {drawerStep === 'bag' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="w-full py-3 text-xs sm:text-sm font-semibold border border-[#8B6D62] text-[#8B6D62] dark:text-[#E5C9BC] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2B221E] transition-colors cursor-pointer"
+                  >
+                    Continue Shopping
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerStep('checkout')}
+                    className="w-full py-3 text-xs sm:text-sm font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Proceed to Checkout</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="submit"
+                  form="checkout-form"
+                  disabled={submitting}
+                  className="w-full py-3 text-sm font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  {submitting
+                    ? 'Opening Secure Payment…'
+                    : effectivePaymentMethod === 'HYBRID_30_70'
+                    ? `Pay ${formatInr(evaluation.hybridDepositInr)} Now via GPay / UPI / Card`
+                    : effectivePaymentMethod === 'COD'
+                    ? `Place Cash on Delivery Order · ${formatInr(evaluation.grandTotalInr)}`
+                    : `Continue to Payment (${formatInr(evaluation.grandTotalInr)})`}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -909,7 +1514,7 @@ export function CartDrawer({
       {/* Multi-Option Indian Payment Gateway Modal */}
       <PaymentGatewayModal
         session={gatewaySession}
-        customerName={pendingContext?.buyerName || customerName || 'Customer'}
+        customerName={pendingContext?.buyerName || deliveryAddress.recipientName || 'Customer'}
         onClose={() => setGatewaySession(null)}
         onVerifiedSuccess={handleGatewayVerified}
       />

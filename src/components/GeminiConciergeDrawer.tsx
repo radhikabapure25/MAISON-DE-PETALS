@@ -89,6 +89,10 @@ export function GeminiConciergeDrawer({
         cartContext: cartSummary,
       });
       if (!result.ok) {
+        console.error('[Gemini / OpenRouter Concierge API Error]', {
+          fastMode,
+          error: result.error,
+        });
         setError(result.error || 'Could not reach Gift Helper right now.');
         return;
       }
@@ -106,7 +110,11 @@ export function GeminiConciergeDrawer({
           }),
         },
       ]);
-    } catch {
+    } catch (err) {
+      console.error('[Gemini / OpenRouter Concierge Exception]', {
+        fastMode,
+        message: err instanceof Error ? err.message : String(err),
+      });
       setError('Connection problem while talking to Gift Helper. Please try again.');
     } finally {
       setLoading(false);

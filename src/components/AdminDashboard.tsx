@@ -1,30 +1,47 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
+  Download,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
+  Image as ImageIcon,
+  MapPin,
   Package,
-  PauseCircle,
-  PlayCircle,
+  Phone,
   Plus,
+  RotateCcw,
   Search,
   Settings,
   Shield,
   ShoppingBag,
   Trash2,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { INITIAL_CATALOG } from '../domain/catalog';
+import { fetchPaymentGatewayStatus } from '../domain/apiClient';
+import {
+  buildGoogleMapsPinUrl,
+  formatFullDeliveryAddress,
+  sanitizeGalleryImages,
+  STUDIO_IMAGE_PRESETS,
+  validateSafeImageUrl,
+} from '../domain/addressAndMedia';
+import {
+  buildOrdersCsv,
+  mergeCatalogWithAdminProducts,
+} from '../domain/orderTracking';
 import {
   formatInr,
+  isStrictAdminEmail,
   isValidIndianPincode,
-  MAX_SUB_ADMINS,
   PRIMARY_ADMIN_EMAIL,
 } from '../domain/commerce';
+import { FlipkartOrderDetailView } from './FlipkartOrderDetailView';
 import type {
   CorporateQuoteRecord,
   FulfillmentType,
@@ -40,7 +57,7 @@ interface AdminDashboardProps {
   onOpenDocs: () => void;
 }
 
-type AdminSection = 'products' | 'orders' | 'users' | 'quotes' | 'subadmins' | 'policy';
+type AdminSection = 'products' | 'orders' | 'users' | 'quotes' | 'policy';
 
 const CATEGORIES: ProductCategory[] = [
   'Bouquets',
@@ -67,11 +84,10 @@ const QUOTE_STATUSES: CorporateQuoteRecord['status'][] = [
 
 export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps) {
   const {
+    user,
     isAdmin,
     isPrimaryAdmin,
-    isSubAdmin,
     isCloudAdminSynced,
-    subAdmins,
     signInWithGoogle,
     profile,
     orders,
@@ -92,21 +108,30 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     updateAdminCorporateQuote,
     deleteAdminCorporateQuote,
     updateStorePolicy,
-    addSubAdmin,
-    toggleSubAdminActive,
-    removeSubAdmin,
   } = useAuth();
 
   const [section, setSection] = useState<AdminSection>('products');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
-  // --- Products CRUD State ---
+  // --- Products CRUD State (Built-in 20 Catalog + Custom SKUs) ---
   const [productSearch, setProductSearch] = useState('');
+  const [productCategoryFilter, setProductCategoryFilter] = useState<'ALL' | ProductCategory>('ALL');
+  const [productVisibilityFilter, setProductVisibilityFilter] = useState<'ALL' | 'PUBLISHED' | 'HIDDEN'>('ALL');
   const [showCreateProduct, setShowCreateProduct] = useState(false);
   const [newProdTitle, setNewProdTitle] = useState('');
+  const [newProdSubtitle, setNewProdSubtitle] = useState('');
+  const [newProdDescription, setNewProdDescription] = useState('');
+  const [newProdImageUrl, setNewProdImageUrl] = useState(STUDIO_IMAGE_PRESETS[0]?.url || '');
+  const [newProdGalleryText, setNewProdGalleryText] = useState('');
   const [newProdCategory, setNewProdCategory] = useState<ProductCategory>('Keepsakes');
   const [newProdPrice, setNewProdPrice] = useState(899);
+  const [newProdVariantLabel, setNewProdVariantLabel] = useState('Standard');
+  const [newProdWeightGrams, setNewProdWeightGrams] = useState(350);
+  const [newProdPickupPin, setNewProdPickupPin] = useState('302001');
+  const [newProdMaterial, setNewProdMaterial] = useState('');
+  const [newProdDimensions, setNewProdDimensions] = useState('');
+  const [newProdCare, setNewProdCare] = useState('');
   const [newProdFulfillment, setNewProdFulfillment] = useState<FulfillmentType>('MADE_TO_ORDER');
   const [newProdLeadDays, setNewProdLeadDays] = useState(3);
   const [newProdSlot, setNewProdSlot] = useState<GiftBoxSizeSlot>('SMALL');
@@ -117,8 +142,18 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [editProdForm, setEditProdForm] = useState<{
     title: string;
+    subtitle: string;
+    description: string;
+    imageUrl: string;
+    galleryImagesText: string;
     category: ProductCategory;
     priceInr: number;
+    variantLabel: string;
+    weightGrams: number;
+    pickupPincode: string;
+    material: string;
+    dimensions: string;
+    careInstructions: string;
     fulfillmentType: FulfillmentType;
     craftingLeadDays: number;
     giftBoxEligible: boolean;
@@ -131,6 +166,7 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
   // --- Orders CRUD State ---
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<'ALL' | OrderStatus>('ALL');
+  const [inspectingOrderId, setInspectingOrderId] = useState<string | null>(null);
   const [showCreateOrder, setShowCreateOrder] = useState(false);
   const [newOrderCustomer, setNewOrderCustomer] = useState('');
   const [newOrderPin, setNewOrderPin] = useState('560001');
@@ -174,17 +210,34 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     status: CorporateQuoteRecord['status'];
   } | null>(null);
 
-  // --- Store Policy Form State ---
+  // --- Store Policy Form State (synced live when Firestore / local policy loads) ---
   const [policyAllowHybrid, setPolicyAllowHybrid] = useState(storePolicy.allowHybridDeposit);
   const [policyMinOrder, setPolicyMinOrder] = useState(storePolicy.hybridMinOrderInr);
   const [policyDepositPct, setPolicyDepositPct] = useState(storePolicy.hybridDepositPercent);
   const [policyFreeShipping, setPolicyFreeShipping] = useState(storePolicy.freeShippingThresholdInr);
+  const [gatewayDiag, setGatewayDiag] = useState<{
+    mode: 'live' | 'sandbox';
+    backendReachable: boolean;
+  } | null>(null);
 
-  // --- Sub-Admin Team Form State (up to 10 Google accounts) ---
-  const [newSubEmail, setNewSubEmail] = useState('');
-  const [newSubName, setNewSubName] = useState('');
-  const [newSubRole, setNewSubRole] = useState('Operations Lead');
-  const [subSubmitting, setSubSubmitting] = useState(false);
+  useEffect(() => {
+    setPolicyAllowHybrid(storePolicy.allowHybridDeposit);
+    setPolicyMinOrder(storePolicy.hybridMinOrderInr);
+    setPolicyDepositPct(storePolicy.hybridDepositPercent);
+    setPolicyFreeShipping(storePolicy.freeShippingThresholdInr);
+  }, [storePolicy]);
+
+  useEffect(() => {
+    if (section !== 'policy') return;
+    let active = true;
+    void fetchPaymentGatewayStatus().then((status) => {
+      if (active) setGatewayDiag(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [section]);
+
 
   const flash = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -201,16 +254,33 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     [orders]
   );
 
+  const builtInIds = useMemo(() => new Set(INITIAL_CATALOG.map((p) => p.id)), []);
+  const overriddenBuiltInIds = useMemo(
+    () => new Set(sellerProducts.filter((p) => builtInIds.has(p.id)).map((p) => p.id)),
+    [sellerProducts, builtInIds]
+  );
+
+  // Full store catalog (all 20 built-in items merged with live Admin edits/hides + newly created SKUs)
+  const allManagedProducts = useMemo(
+    () => mergeCatalogWithAdminProducts(INITIAL_CATALOG, sellerProducts, { includeHidden: true }),
+    [sellerProducts]
+  );
+
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
-    if (!q) return sellerProducts;
-    return sellerProducts.filter(
-      (p) =>
+    return allManagedProducts.filter((p) => {
+      if (productCategoryFilter !== 'ALL' && p.category !== productCategoryFilter) return false;
+      if (productVisibilityFilter === 'PUBLISHED' && !p.active) return false;
+      if (productVisibilityFilter === 'HIDDEN' && p.active) return false;
+      if (!q) return true;
+      return (
         p.title.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
-        p.sellerName.toLowerCase().includes(q)
-    );
-  }, [sellerProducts, productSearch]);
+        p.sellerName.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q)
+      );
+    });
+  }, [allManagedProducts, productSearch, productCategoryFilter, productVisibilityFilter]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -221,7 +291,10 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         o.orderNumber.toLowerCase().includes(q) ||
         o.customerName.toLowerCase().includes(q) ||
         o.itemSummary.toLowerCase().includes(q) ||
-        o.destPincode.includes(q)
+        o.destPincode.includes(q) ||
+        (o.deliveryAddress?.phone?.includes(q) ?? false) ||
+        (o.deliveryAddress?.city?.toLowerCase().includes(q) ?? false) ||
+        (o.deliveryAddress?.streetArea?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [orders, orderSearch, orderStatusFilter]);
@@ -248,21 +321,9 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     );
   }, [quotes, quoteSearch]);
 
-  // Strict Primary Admin + verified Google Sub-Admin guard
-  if (!isAdmin) {
-    return (
-      <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-8 text-center space-y-2">
-        <Shield className="w-8 h-8 text-[#8B6D62] dark:text-[#D6B8AA] mx-auto" />
-        <p className="font-display text-xl text-[#4A3731] dark:text-[#F9F2EC]">
-          Restricted Admin Dashboard
-        </p>
-        <p className="text-sm text-[#786259] dark:text-[#C9B7AE] max-w-md mx-auto">
-          Admin dashboard access is reserved for{' '}
-          <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong> and
-          up to {MAX_SUB_ADMINS} authorized Sub-Admins signed in with their Google accounts.
-        </p>
-      </div>
-    );
+  // Strict single-email Admin guard: never expose any admin markup to customers, guests, or sellers
+  if (!isAdmin || !isPrimaryAdmin || !isStrictAdminEmail(user?.email ?? profile?.email)) {
+    return null;
   }
 
   // --- Handlers ---
@@ -276,11 +337,37 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
       flash('err', 'Price must be between ₹49 and ₹5,00,000.');
       return;
     }
+    if (newProdImageUrl.trim()) {
+      const imgCheck = validateSafeImageUrl(newProdImageUrl);
+      if (!imgCheck.valid) {
+        flash('err', imgCheck.error || 'Please provide a valid HTTPS or studio image URL.');
+        return;
+      }
+    }
+    if (newProdPickupPin.trim() && !isValidIndianPincode(newProdPickupPin.trim())) {
+      flash('err', 'Pickup PIN must be a valid 6-digit Indian PIN code.');
+      return;
+    }
+    const mediaResult = sanitizeGalleryImages(newProdImageUrl, newProdGalleryText);
+    if (mediaResult.invalidEntries.length > 0) {
+      flash('err', `Blocked unsafe gallery URL: ${mediaResult.invalidEntries[0]}`);
+      return;
+    }
     try {
       await createSellerProduct({
         title: newProdTitle,
+        subtitle: newProdSubtitle.trim() || undefined,
+        description: newProdDescription.trim() || undefined,
+        imageUrl: mediaResult.primary,
+        galleryImages: mediaResult.gallery,
         category: newProdCategory,
         priceInr: newProdPrice,
+        variantLabel: newProdVariantLabel.trim() || 'Standard',
+        weightGrams: newProdWeightGrams,
+        pickupPincode: newProdPickupPin.trim() || '302001',
+        material: newProdMaterial.trim() || undefined,
+        dimensions: newProdDimensions.trim() || undefined,
+        careInstructions: newProdCare.trim() || undefined,
         fulfillmentType: newProdFulfillment,
         craftingLeadDays: newProdFulfillment === 'READY_TO_SHIP' ? 1 : newProdLeadDays,
         giftBoxEligible: newProdBoxEligible,
@@ -289,8 +376,14 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         stockQty: newProdStock,
       });
       setNewProdTitle('');
+      setNewProdSubtitle('');
+      setNewProdDescription('');
+      setNewProdGalleryText('');
+      setNewProdMaterial('');
+      setNewProdDimensions('');
+      setNewProdCare('');
       setShowCreateProduct(false);
-      flash('ok', 'Studio product created and added to catalog.');
+      flash('ok', 'Studio product created with photos and details and added to catalog.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Could not create product.');
     }
@@ -300,8 +393,18 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     setEditingProductId(p.id);
     setEditProdForm({
       title: p.title,
+      subtitle: p.subtitle || '',
+      description: p.description || '',
+      imageUrl: p.imageUrl || '',
+      galleryImagesText: (p.galleryImages || []).join(', '),
       category: p.category,
       priceInr: p.variants[0]?.priceInr ?? 799,
+      variantLabel: p.variants[0]?.label || 'Standard',
+      weightGrams: p.variants[0]?.weightGrams ?? 350,
+      pickupPincode: p.pickupPincode || '302001',
+      material: p.material || '',
+      dimensions: p.dimensions || '',
+      careInstructions: p.careInstructions || '',
       fulfillmentType: p.fulfillmentType,
       craftingLeadDays: p.craftingLeadDays,
       giftBoxEligible: p.giftBoxEligible,
@@ -319,11 +422,48 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
       flash('err', 'Product title must be at least 2 characters.');
       return;
     }
+    if (editProdForm.imageUrl.trim()) {
+      const imgCheck = validateSafeImageUrl(editProdForm.imageUrl);
+      if (!imgCheck.valid) {
+        flash('err', imgCheck.error || 'Please provide a valid HTTPS or studio image URL.');
+        return;
+      }
+    }
+    if (editProdForm.pickupPincode.trim() && !isValidIndianPincode(editProdForm.pickupPincode.trim())) {
+      flash('err', 'Pickup PIN must be a valid 6-digit Indian PIN code.');
+      return;
+    }
+    const mediaResult = sanitizeGalleryImages(editProdForm.imageUrl, editProdForm.galleryImagesText);
+    if (mediaResult.invalidEntries.length > 0) {
+      flash('err', `Blocked unsafe gallery URL: ${mediaResult.invalidEntries[0]}`);
+      return;
+    }
     try {
-      await updateAdminProduct(editingProductId, editProdForm);
+      await updateAdminProduct(editingProductId, {
+        title: editProdForm.title,
+        subtitle: editProdForm.subtitle.trim() || undefined,
+        description: editProdForm.description.trim() || undefined,
+        imageUrl: mediaResult.primary,
+        galleryImages: mediaResult.gallery,
+        category: editProdForm.category,
+        priceInr: editProdForm.priceInr,
+        variantLabel: editProdForm.variantLabel.trim() || 'Standard',
+        weightGrams: editProdForm.weightGrams,
+        pickupPincode: editProdForm.pickupPincode.trim() || '302001',
+        material: editProdForm.material.trim() || undefined,
+        dimensions: editProdForm.dimensions.trim() || undefined,
+        careInstructions: editProdForm.careInstructions.trim() || undefined,
+        fulfillmentType: editProdForm.fulfillmentType,
+        craftingLeadDays: editProdForm.craftingLeadDays,
+        giftBoxEligible: editProdForm.giftBoxEligible,
+        giftBoxSizeSlot: editProdForm.giftBoxSizeSlot,
+        isCustomizable: editProdForm.isCustomizable,
+        stockQty: editProdForm.stockQty,
+        active: editProdForm.active,
+      });
       setEditingProductId(null);
       setEditProdForm(null);
-      flash('ok', 'Product updated.');
+      flash('ok', 'Product photos and details updated live.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Failed to update product.');
     }
@@ -333,8 +473,18 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     try {
       await updateAdminProduct(p.id, {
         title: p.title,
+        subtitle: p.subtitle,
+        description: p.description,
+        imageUrl: p.imageUrl,
+        galleryImages: p.galleryImages,
         category: p.category,
         priceInr: p.variants[0]?.priceInr ?? 799,
+        variantLabel: p.variants[0]?.label,
+        weightGrams: p.variants[0]?.weightGrams,
+        pickupPincode: p.pickupPincode,
+        material: p.material,
+        dimensions: p.dimensions,
+        careInstructions: p.careInstructions,
         fulfillmentType: p.fulfillmentType,
         craftingLeadDays: p.craftingLeadDays,
         giftBoxEligible: p.giftBoxEligible,
@@ -349,13 +499,69 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     }
   };
 
-  const handleDeleteProduct = async (productId: string) => {
+  const handleDeleteProduct = async (product: Product) => {
     try {
-      await deleteAdminProduct(productId);
+      if (builtInIds.has(product.id)) {
+        // For built-in catalog items, removing from storefront marks them hidden cleanly
+        await updateAdminProduct(product.id, {
+          title: product.title,
+          subtitle: product.subtitle,
+          description: product.description,
+          imageUrl: product.imageUrl,
+          galleryImages: product.galleryImages,
+          category: product.category,
+          priceInr: product.variants[0]?.priceInr ?? 799,
+          variantLabel: product.variants[0]?.label,
+          weightGrams: product.variants[0]?.weightGrams,
+          pickupPincode: product.pickupPincode,
+          material: product.material,
+          dimensions: product.dimensions,
+          careInstructions: product.careInstructions,
+          fulfillmentType: product.fulfillmentType,
+          craftingLeadDays: product.craftingLeadDays,
+          giftBoxEligible: product.giftBoxEligible,
+          giftBoxSizeSlot: product.giftBoxSizeSlot,
+          isCustomizable: product.isCustomizable,
+          stockQty: product.variants[0]?.stockQty ?? 10,
+          active: false,
+        });
+        setConfirmDeleteKey(null);
+        flash('ok', `"${product.title}" removed from live storefront (can be re-published anytime).`);
+        return;
+      }
+      await deleteAdminProduct(product.id);
       setConfirmDeleteKey(null);
-      flash('ok', 'Product permanently deleted.');
+      flash('ok', 'Custom product permanently deleted.');
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Failed to delete product.');
+    }
+  };
+
+  const handleResetBuiltInProduct = async (productId: string, title: string) => {
+    try {
+      await deleteAdminProduct(productId);
+      flash('ok', `"${title}" restored to original catalog defaults.`);
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Failed to reset product defaults.');
+    }
+  };
+
+  const handleExportOrdersCsv = () => {
+    try {
+      const csv = buildOrdersCsv(filteredOrders);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `maison-de-petals-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      flash('ok', `Exported ${filteredOrders.length} orders to CSV.`);
+    } catch (err) {
+      console.error('[Admin CSV Export Error]', err);
+      flash('err', 'Could not export orders CSV in this browser.');
     }
   };
 
@@ -504,74 +710,18 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
     }
   };
 
-  const handleAddSubAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubSubmitting(true);
-    try {
-      await addSubAdmin({
-        email: newSubEmail,
-        displayName: newSubName,
-        roleLabel: newSubRole,
-      });
-      setNewSubEmail('');
-      setNewSubName('');
-      setNewSubRole('Operations Lead');
-      flash(
-        'ok',
-        'Sub-Admin added! They can now sign in via Continue with Google to access this dashboard.'
-      );
-    } catch (err) {
-      flash('err', err instanceof Error ? err.message : 'Unable to add Sub-Admin.');
-    } finally {
-      setSubSubmitting(false);
-    }
-  };
-
-  const handleToggleSubAdmin = async (id: string, currentActive: boolean, name: string) => {
-    try {
-      await toggleSubAdminActive(id);
-      flash(
-        'ok',
-        currentActive
-          ? `${name} paused — their Google Sub-Admin access is suspended.`
-          : `${name} reactivated — their Google Sub-Admin access is restored.`
-      );
-    } catch (err) {
-      flash('err', err instanceof Error ? err.message : 'Unable to update Sub-Admin status.');
-    }
-  };
-
-  const handleRemoveSubAdmin = async (id: string, name: string) => {
-    try {
-      await removeSubAdmin(id);
-      setConfirmDeleteKey(null);
-      flash('ok', `${name} removed from the Sub-Admin team.`);
-    } catch (err) {
-      flash('err', err instanceof Error ? err.message : 'Unable to remove Sub-Admin.');
-    }
-  };
-
   const navItems: Array<{
     id: AdminSection;
     label: string;
     badge?: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'products', label: 'Products', badge: String(sellerProducts.length), icon: Package },
+    { id: 'products', label: 'Products', badge: String(allManagedProducts.length), icon: Package },
     { id: 'orders', label: 'Orders', badge: String(orders.length), icon: ShoppingBag },
     { id: 'users', label: 'Users & Sellers', badge: String(allUsers.length), icon: Users },
     { id: 'quotes', label: 'Bulk Quotes', badge: String(quotes.length), icon: Briefcase },
-    {
-      id: 'subadmins',
-      label: 'Sub-Admins',
-      badge: `${subAdmins.length}/${MAX_SUB_ADMINS}`,
-      icon: UserPlus,
-    },
     { id: 'policy', label: 'Store Policy', icon: Settings },
   ];
-
-  const activeSubAdminCount = subAdmins.filter((m) => m.active).length;
-  const remainingSubSlots = Math.max(0, MAX_SUB_ADMINS - subAdmins.length);
 
   return (
     <div className="space-y-6">
@@ -583,9 +733,7 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#8B6D62] dark:text-[#D6B8AA]">
-              {isPrimaryAdmin
-                ? `Primary Owner Admin · ${subAdmins.length}/${MAX_SUB_ADMINS} Google Sub-Admins`
-                : `Google Sub-Admin · Authorized by ${PRIMARY_ADMIN_EMAIL}`}
+              Store Owner Admin · Strictly Restricted Access
             </p>
             <h2 className="font-display text-2xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
               Maison de Petals Admin Dashboard
@@ -595,11 +743,9 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
               <strong className="text-[#4A3731] dark:text-[#F9F2EC]">
                 {profile?.email || PRIMARY_ADMIN_EMAIL}
               </strong>
-              {isSubAdmin
-                ? ' · Verified via Google Account (Store CRUD Enabled)'
-                : isCloudAdminSynced
+              {isCloudAdminSynced
                 ? ' · Connected live to Cloud Firestore'
-                : ' · Local admin session (Sign in with Google to sync changes & Sub-Admins to Cloud Firestore)'}
+                : ' · Sign in with Google to sync changes to Cloud Firestore'}
             </p>
           </div>
         </div>
@@ -701,6 +847,15 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
               onClick={() => {
                 setSection(item.id);
                 setConfirmDeleteKey(null);
+                setInspectingOrderId(null);
+                setEditingProductId(null);
+                setEditProdForm(null);
+                setEditingOrderId(null);
+                setEditOrderForm(null);
+                setEditingUserId(null);
+                setEditUserForm(null);
+                setEditingQuoteId(null);
+                setEditQuoteForm(null);
               }}
               className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium rounded-full transition-colors cursor-pointer ${
                 active
@@ -718,26 +873,53 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         })}
       </div>
 
-      {/* ==================== 1. PRODUCTS CRUD ==================== */}
+      {/* ==================== 1. PRODUCTS CRUD (ALL 20 BUILT-IN + CUSTOM SKUs) ==================== */}
       {section === 'products' && (
         <section className="space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-4 h-4 text-[#8B6D62] absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
-                placeholder="Search studio products…"
-                aria-label="Search studio products"
-                className="w-full pl-9 pr-3 py-2 text-xs bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] rounded-full text-[#4A3731] dark:text-[#F9F2EC]"
-              />
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="w-4 h-4 text-[#8B6D62] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="Search all 20+ catalog & custom SKUs…"
+                  aria-label="Search store catalog products"
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] rounded-full text-[#4A3731] dark:text-[#F9F2EC]"
+                />
+              </div>
+              <select
+                aria-label="Filter products by category"
+                value={productCategoryFilter}
+                onChange={(e) => setProductCategoryFilter(e.target.value as 'ALL' | ProductCategory)}
+                className="px-3 py-2 text-xs bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] rounded-full"
+              >
+                <option value="ALL">All Categories</option>
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter products by visibility"
+                value={productVisibilityFilter}
+                onChange={(e) =>
+                  setProductVisibilityFilter(e.target.value as 'ALL' | 'PUBLISHED' | 'HIDDEN')
+                }
+                className="px-3 py-2 text-xs bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3D312C] rounded-full"
+              >
+                <option value="ALL">All Visibility</option>
+                <option value="PUBLISHED">Published Only</option>
+                <option value="HIDDEN">Hidden Only</option>
+              </select>
             </div>
 
             <button
               type="button"
               onClick={() => setShowCreateProduct((v) => !v)}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
               {showCreateProduct ? 'Close Form' : 'Add Studio Product'}
@@ -876,6 +1058,188 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                     />
                     Customizable (Prepaid / Hybrid only)
                   </label>
+                </div>
+
+                {/* Image URL + Studio Presets + Craft Details */}
+                <div className="md:col-span-3 pt-3 border-t border-[#E8DDD3] dark:border-[#3A2E29] space-y-3">
+                  <p className="text-xs font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                    Product Photos &amp; Craft Specifications
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <div className="md:col-span-2 space-y-1.5">
+                      <label htmlFor="adm-prod-img" className="block font-medium">
+                        Primary Image URL (HTTPS or Studio Preset)
+                      </label>
+                      <div className="flex items-center gap-2.5">
+                        {newProdImageUrl && validateSafeImageUrl(newProdImageUrl).valid ? (
+                          <img
+                            src={newProdImageUrl}
+                            alt="New product preview"
+                            className="w-11 h-11 rounded-lg object-cover border border-[#E8DDD3] dark:border-[#3D312C] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg bg-[#F4ECE4] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] flex items-center justify-center shrink-0">
+                            <ImageIcon className="w-4 h-4 text-[#9B857B]" />
+                          </div>
+                        )}
+                        <input
+                          id="adm-prod-img"
+                          type="text"
+                          value={newProdImageUrl}
+                          onChange={(e) => setNewProdImageUrl(e.target.value)}
+                          placeholder="https://... or click a studio preset below"
+                          className="flex-1 px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                        />
+                      </div>
+                      <div className="flex gap-1.5 overflow-x-auto pb-1">
+                        {STUDIO_IMAGE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setNewProdImageUrl(preset.url)}
+                            title={preset.label}
+                            className={`w-9 h-9 rounded-lg overflow-hidden border shrink-0 cursor-pointer ${
+                              newProdImageUrl === preset.url
+                                ? 'border-[#8B6D62] ring-2 ring-[#8B6D62]'
+                                : 'border-[#E8DDD3] dark:border-[#3D312C] opacity-80 hover:opacity-100'
+                            }`}
+                          >
+                            <img src={preset.url} alt={preset.label} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="adm-prod-gallery" className="block font-medium mb-1">
+                        Gallery Photo URLs (up to 5, comma-separated)
+                      </label>
+                      <textarea
+                        id="adm-prod-gallery"
+                        rows={3}
+                        value={newProdGalleryText}
+                        onChange={(e) => setNewProdGalleryText(e.target.value)}
+                        placeholder="https://..., https://..."
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="adm-prod-subtitle" className="block font-medium mb-1">
+                        Subtitle
+                      </label>
+                      <input
+                        id="adm-prod-subtitle"
+                        type="text"
+                        maxLength={120}
+                        value={newProdSubtitle}
+                        onChange={(e) => setNewProdSubtitle(e.target.value)}
+                        placeholder="e.g., Hand-pressed floral brass keepsake"
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="adm-prod-variant" className="block font-medium mb-1">
+                        Size / Variant Label
+                      </label>
+                      <input
+                        id="adm-prod-variant"
+                        type="text"
+                        maxLength={60}
+                        value={newProdVariantLabel}
+                        onChange={(e) => setNewProdVariantLabel(e.target.value)}
+                        placeholder="e.g., Standard / Gift Box"
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="adm-prod-weight" className="block font-medium mb-1">
+                          Weight (g)
+                        </label>
+                        <input
+                          id="adm-prod-weight"
+                          type="number"
+                          min={20}
+                          max={20000}
+                          value={newProdWeightGrams}
+                          onChange={(e) => setNewProdWeightGrams(Number(e.target.value))}
+                          className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="adm-prod-pin" className="block font-medium mb-1">
+                          Pickup PIN
+                        </label>
+                        <input
+                          id="adm-prod-pin"
+                          type="text"
+                          maxLength={6}
+                          value={newProdPickupPin}
+                          onChange={(e) => setNewProdPickupPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          className="w-full px-3 py-2 font-mono bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label htmlFor="adm-prod-desc" className="block font-medium mb-1">
+                        Description
+                      </label>
+                      <textarea
+                        id="adm-prod-desc"
+                        rows={2}
+                        maxLength={500}
+                        value={newProdDescription}
+                        onChange={(e) => setNewProdDescription(e.target.value)}
+                        placeholder="Story, scent profile, finish, and gifting highlights…"
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="adm-prod-material" className="block font-medium mb-1">
+                        Materials
+                      </label>
+                      <input
+                        id="adm-prod-material"
+                        type="text"
+                        maxLength={120}
+                        value={newProdMaterial}
+                        onChange={(e) => setNewProdMaterial(e.target.value)}
+                        placeholder="e.g., Brass frame, dried lavender"
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="adm-prod-dimensions" className="block font-medium mb-1">
+                        Dimensions
+                      </label>
+                      <input
+                        id="adm-prod-dimensions"
+                        type="text"
+                        maxLength={120}
+                        value={newProdDimensions}
+                        onChange={(e) => setNewProdDimensions(e.target.value)}
+                        placeholder="e.g., 16 × 12 × 3 cm"
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="adm-prod-care" className="block font-medium mb-1">
+                        Care Instructions
+                      </label>
+                      <input
+                        id="adm-prod-care"
+                        type="text"
+                        maxLength={200}
+                        value={newProdCare}
+                        onChange={(e) => setNewProdCare(e.target.value)}
+                        placeholder="e.g., Keep away from direct moisture"
+                        className="w-full px-3 py-2 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1043,6 +1407,236 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                               />
                               Customizable
                             </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editProdForm.giftBoxEligible}
+                                onChange={(e) =>
+                                  setEditProdForm({
+                                    ...editProdForm,
+                                    giftBoxEligible: e.target.checked,
+                                  })
+                                }
+                              />
+                              Gift Box Eligible
+                            </label>
+                          </div>
+
+                          {/* Image & Details Editor */}
+                          <div className="md:col-span-4 pt-2 border-t border-[#E8DDD3] dark:border-[#3A2E29] space-y-2.5">
+                            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                              <div className="md:col-span-2 space-y-1.5">
+                                <label htmlFor={`edit-img-${p.id}`} className="block font-medium">
+                                  Primary Image URL (HTTPS or Studio Preset)
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  {editProdForm.imageUrl && validateSafeImageUrl(editProdForm.imageUrl).valid ? (
+                                    <img
+                                      src={editProdForm.imageUrl}
+                                      alt={editProdForm.title}
+                                      className="w-10 h-10 rounded-lg object-cover border border-[#E8DDD3] dark:border-[#3D312C] shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-10 h-10 rounded-lg bg-[#F4ECE4] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] flex items-center justify-center shrink-0">
+                                      <ImageIcon className="w-4 h-4 text-[#9B857B]" />
+                                    </div>
+                                  )}
+                                  <input
+                                    id={`edit-img-${p.id}`}
+                                    type="text"
+                                    value={editProdForm.imageUrl}
+                                    onChange={(e) =>
+                                      setEditProdForm({ ...editProdForm, imageUrl: e.target.value })
+                                    }
+                                    placeholder="https://... or select preset below"
+                                    className="flex-1 px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                  />
+                                </div>
+                                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                                  {STUDIO_IMAGE_PRESETS.map((preset) => (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditProdForm({ ...editProdForm, imageUrl: preset.url })
+                                      }
+                                      title={preset.label}
+                                      className={`w-8 h-8 rounded-md overflow-hidden border shrink-0 cursor-pointer ${
+                                        editProdForm.imageUrl === preset.url
+                                          ? 'border-[#8B6D62] ring-2 ring-[#8B6D62]'
+                                          : 'border-[#E8DDD3] dark:border-[#3D312C] opacity-80 hover:opacity-100'
+                                      }`}
+                                    >
+                                      <img
+                                        src={preset.url}
+                                        alt={preset.label}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="md:col-span-2">
+                                <label htmlFor={`edit-gal-${p.id}`} className="block font-medium mb-1">
+                                  Extra Gallery Image URLs (comma-separated, up to 5)
+                                </label>
+                                <textarea
+                                  id={`edit-gal-${p.id}`}
+                                  rows={2}
+                                  value={editProdForm.galleryImagesText}
+                                  onChange={(e) =>
+                                    setEditProdForm({
+                                      ...editProdForm,
+                                      galleryImagesText: e.target.value,
+                                    })
+                                  }
+                                  placeholder="https://..., https://..."
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+
+                              <div className="md:col-span-2">
+                                <label htmlFor={`edit-sub-${p.id}`} className="block font-medium mb-1">
+                                  Subtitle
+                                </label>
+                                <input
+                                  id={`edit-sub-${p.id}`}
+                                  type="text"
+                                  maxLength={120}
+                                  value={editProdForm.subtitle}
+                                  onChange={(e) =>
+                                    setEditProdForm({ ...editProdForm, subtitle: e.target.value })
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor={`edit-var-${p.id}`} className="block font-medium mb-1">
+                                  Variant Label
+                                </label>
+                                <input
+                                  id={`edit-var-${p.id}`}
+                                  type="text"
+                                  maxLength={60}
+                                  value={editProdForm.variantLabel}
+                                  onChange={(e) =>
+                                    setEditProdForm({
+                                      ...editProdForm,
+                                      variantLabel: e.target.value,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label htmlFor={`edit-wt-${p.id}`} className="block font-medium mb-1">
+                                    Weight (g)
+                                  </label>
+                                  <input
+                                    id={`edit-wt-${p.id}`}
+                                    type="number"
+                                    min={20}
+                                    max={20000}
+                                    value={editProdForm.weightGrams}
+                                    onChange={(e) =>
+                                      setEditProdForm({
+                                        ...editProdForm,
+                                        weightGrams: Number(e.target.value),
+                                      })
+                                    }
+                                    className="w-full px-2 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                  />
+                                </div>
+                                <div>
+                                  <label htmlFor={`edit-pin-${p.id}`} className="block font-medium mb-1">
+                                    Pickup PIN
+                                  </label>
+                                  <input
+                                    id={`edit-pin-${p.id}`}
+                                    type="text"
+                                    maxLength={6}
+                                    value={editProdForm.pickupPincode}
+                                    onChange={(e) =>
+                                      setEditProdForm({
+                                        ...editProdForm,
+                                        pickupPincode: e.target.value.replace(/\D/g, '').slice(0, 6),
+                                      })
+                                    }
+                                    className="w-full px-2 py-1.5 font-mono bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="md:col-span-4">
+                                <label htmlFor={`edit-desc-${p.id}`} className="block font-medium mb-1">
+                                  Description
+                                </label>
+                                <textarea
+                                  id={`edit-desc-${p.id}`}
+                                  rows={2}
+                                  maxLength={500}
+                                  value={editProdForm.description}
+                                  onChange={(e) =>
+                                    setEditProdForm({
+                                      ...editProdForm,
+                                      description: e.target.value,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+
+                              <div>
+                                <label htmlFor={`edit-mat-${p.id}`} className="block font-medium mb-1">
+                                  Materials
+                                </label>
+                                <input
+                                  id={`edit-mat-${p.id}`}
+                                  type="text"
+                                  maxLength={120}
+                                  value={editProdForm.material}
+                                  onChange={(e) =>
+                                    setEditProdForm({ ...editProdForm, material: e.target.value })
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor={`edit-dim-${p.id}`} className="block font-medium mb-1">
+                                  Dimensions
+                                </label>
+                                <input
+                                  id={`edit-dim-${p.id}`}
+                                  type="text"
+                                  maxLength={120}
+                                  value={editProdForm.dimensions}
+                                  onChange={(e) =>
+                                    setEditProdForm({ ...editProdForm, dimensions: e.target.value })
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+                              <div className="md:col-span-2">
+                                <label htmlFor={`edit-care-${p.id}`} className="block font-medium mb-1">
+                                  Care Instructions
+                                </label>
+                                <input
+                                  id={`edit-care-${p.id}`}
+                                  type="text"
+                                  maxLength={200}
+                                  value={editProdForm.careInstructions}
+                                  onChange={(e) =>
+                                    setEditProdForm({
+                                      ...editProdForm,
+                                      careInstructions: e.target.value,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg"
+                                />
+                              </div>
+                            </div>
                           </div>
                         </div>
                         <div className="flex justify-end gap-2">
@@ -1066,26 +1660,40 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                       </form>
                     ) : (
                       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                              {p.title}
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          <img
+                            src={p.imageUrl}
+                            alt={p.title}
+                            className="w-12 h-12 rounded-xl object-cover bg-[#F4ECE4] dark:bg-[#2E2420] border border-[#E8DDD3] dark:border-[#3D312C] shrink-0"
+                          />
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                                {p.title}
+                              </p>
+                              <span
+                                className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                                  p.active
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                    : 'bg-stone-200 dark:bg-stone-800 text-stone-700 dark:text-stone-300'
+                                }`}
+                              >
+                                {p.active ? 'Published' : 'Hidden'}
+                              </span>
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4ECE4] dark:bg-[#2E2420] text-[#786259] dark:text-[#D6B8AA]">
+                                {builtInIds.has(p.id)
+                                  ? overriddenBuiltInIds.has(p.id)
+                                    ? 'Catalog · Edited'
+                                    : 'Catalog SKU'
+                                  : 'Custom SKU'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
+                              {p.category} · {formatInr(p.variants[0]?.priceInr ?? 0)} · Stock:{' '}
+                              {p.variants[0]?.stockQty ?? 0} · {p.fulfillmentType} ({p.craftingLeadDays}d) ·
+                              Studio: {p.sellerName}
                             </p>
-                            <span
-                              className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                                p.active
-                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                                  : 'bg-stone-200 dark:bg-stone-800 text-stone-700 dark:text-stone-300'
-                              }`}
-                            >
-                              {p.active ? 'Published' : 'Hidden'}
-                            </span>
                           </div>
-                          <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
-                            {p.category} · {formatInr(p.variants[0]?.priceInr ?? 0)} · Stock:{' '}
-                            {p.variants[0]?.stockQty ?? 0} · {p.fulfillmentType} ({p.craftingLeadDays}d) ·
-                            Studio: {p.sellerName}
-                          </p>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1107,34 +1715,46 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                             <Edit3 className="w-3.5 h-3.5" />
                             Edit
                           </button>
-                          {confirmDeleteKey === deleteKey ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteProduct(p.id)}
-                                className="px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-full hover:bg-rose-800 cursor-pointer"
-                              >
-                                Confirm Delete
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteKey(null)}
-                                className="px-2.5 py-1.5 text-xs border border-[#E8DDD3] dark:border-[#3D312C] rounded-full cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
+                          {builtInIds.has(p.id) && overriddenBuiltInIds.has(p.id) && (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteKey(deleteKey)}
-                              aria-label={`Delete ${p.title}`}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              onClick={() => void handleResetBuiltInProduct(p.id, p.title)}
+                              aria-label={`Reset ${p.title} to defaults`}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 rounded-full hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              Delete
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Reset
                             </button>
                           )}
+                          {(!builtInIds.has(p.id) || p.active) &&
+                            (confirmDeleteKey === deleteKey ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteProduct(p)}
+                                  className="px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-full hover:bg-rose-800 cursor-pointer"
+                                >
+                                  {builtInIds.has(p.id) ? 'Confirm Remove' : 'Confirm Delete'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(null)}
+                                  className="px-2.5 py-1.5 text-xs border border-[#E8DDD3] dark:border-[#3D312C] rounded-full cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(deleteKey)}
+                                aria-label={`Delete ${p.title}`}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                {builtInIds.has(p.id) ? 'Remove' : 'Delete'}
+                              </button>
+                            ))}
                         </div>
                       </div>
                     )}
@@ -1146,9 +1766,28 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         </section>
       )}
 
-      {/* ==================== 2. ORDERS CRUD ==================== */}
+      {/* ==================== 2. ORDERS CRUD + FLIPKART ORDER INSPECTOR ==================== */}
       {section === 'orders' && (
         <section className="space-y-5">
+          {inspectingOrderId && orders.find((o) => o.id === inspectingOrderId) ? (
+            <FlipkartOrderDetailView
+              order={orders.find((o) => o.id === inspectingOrderId)!}
+              onBack={() => setInspectingOrderId(null)}
+              canManageStatus
+              onUpdateStatus={async (orderId, nextStatus) => {
+                const target = orders.find((o) => o.id === orderId);
+                if (!target) return;
+                await updateAdminOrder(orderId, {
+                  status: nextStatus,
+                  customerName: target.customerName,
+                  destPincode: target.destPincode,
+                  estimatedDeliveryText: target.estimatedDeliveryText,
+                });
+                flash('ok', `Order ${target.orderNumber} marked ${nextStatus}.`);
+              }}
+            />
+          ) : (
+            <>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1">
               <div className="relative flex-1 min-w-[200px] max-w-sm">
@@ -1177,14 +1816,26 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowCreateOrder((v) => !v)}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {showCreateOrder ? 'Close Form' : 'Create Studio Order'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {filteredOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportOrdersCsv}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#8B6D62] text-[#8B6D62] dark:text-[#E5C9BC] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export CSV
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCreateOrder((v) => !v)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {showCreateOrder ? 'Close Form' : 'Create Studio Order'}
+              </button>
+            </div>
           </div>
 
           {showCreateOrder && (
@@ -1458,13 +2109,22 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                       </form>
                     ) : (
                       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                        <div className="space-y-1">
+                        <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-mono font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
                               {order.orderNumber}
                             </span>
                             <span aria-hidden="true">·</span>
-                            <span>{order.customerName}</span>
+                            <span>{order.deliveryAddress?.recipientName || order.customerName}</span>
+                            {order.deliveryAddress?.phone && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 font-mono text-[#5E4942] dark:text-[#DFCFC6]">
+                                  <Phone className="w-3 h-3" />
+                                  +91 {order.deliveryAddress.phone}
+                                </span>
+                              </>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span>PIN {order.destPincode}</span>
                             <span aria-hidden="true">·</span>
@@ -1475,6 +2135,34 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                           <p className="text-sm font-medium text-[#4A3731] dark:text-[#F9F2EC]">
                             {order.itemSummary}
                           </p>
+                          {order.deliveryAddress && (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E4942] dark:text-[#DFCFC6]">
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="w-3.5 h-3.5 text-[#8B6D62] dark:text-[#D6B8AA] shrink-0" />
+                                {formatFullDeliveryAddress(order.deliveryAddress)} (Near{' '}
+                                {order.deliveryAddress.landmark})
+                              </span>
+                              {buildGoogleMapsPinUrl(
+                                order.deliveryAddress.lat,
+                                order.deliveryAddress.lng
+                              ) && (
+                                <a
+                                  href={
+                                    buildGoogleMapsPinUrl(
+                                      order.deliveryAddress.lat,
+                                      order.deliveryAddress.lng
+                                    ) ?? undefined
+                                  }
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B6D62] dark:text-[#E5C9BC] hover:underline shrink-0"
+                                >
+                                  Open Pin
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          )}
                           <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
                             {order.estimatedDeliveryText} · {order.paymentMethod} · Created{' '}
                             {order.createdAtLabel}
@@ -1482,6 +2170,15 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setInspectingOrderId(order.id)}
+                            aria-label={`View details for order ${order.orderNumber}`}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#4A3731] dark:bg-[#8B6D62] text-white rounded-full hover:opacity-90 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            View Details
+                          </button>
                           <select
                             aria-label={`Status for order ${order.orderNumber}`}
                             value={order.status}
@@ -1546,6 +2243,8 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
               })}
             </div>
           )}
+            </>
+          )}
         </section>
       )}
 
@@ -1565,17 +2264,9 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
           </div>
 
           <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
-            Primary Owner Admin is permanently locked to{' '}
+            Admin Panel access is permanently locked to{' '}
             <strong className="text-[#4A3731] dark:text-[#F9F2EC]">{PRIMARY_ADMIN_EMAIL}</strong>.
-            To invite up to {MAX_SUB_ADMINS} Google-authenticated Sub-Admins, open the{' '}
-            <button
-              type="button"
-              onClick={() => setSection('subadmins')}
-              className="font-semibold text-[#8B6D62] dark:text-[#D6B8AA] underline cursor-pointer"
-            >
-              Sub-Admins ({subAdmins.length}/{MAX_SUB_ADMINS})
-            </button>{' '}
-            tab.
+            Only approved Sellers gain Seller Studio access, and Customers never see Seller or Admin tools.
           </p>
 
           <div className="space-y-3">
@@ -2057,242 +2748,6 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
         </section>
       )}
 
-      {/* ==================== 5. GOOGLE SUB-ADMINS (UP TO 10) ==================== */}
-      {section === 'subadmins' && (
-        <section className="space-y-5">
-          {/* Capacity Overview Card */}
-          <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-xl font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                  Google-Authenticated Sub-Admin Team ({subAdmins.length}/{MAX_SUB_ADMINS})
-                </h3>
-                <p className="text-xs text-[#786259] dark:text-[#C9B7AE] mt-1">
-                  Invited Sub-Admins must sign in using their <strong>Google Account</strong>{' '}
-                  (verified email via Google OAuth). Active Sub-Admins can manage products, orders,
-                  users, bulk quotes, and store policy — only Primary Owner Admin (
-                  <strong>{PRIMARY_ADMIN_EMAIL}</strong>) can add, pause, or remove Sub-Admins.
-                </p>
-              </div>
-              <div className="text-right shrink-0">
-                <p className="font-mono text-lg font-semibold text-[#4A3731] dark:text-[#F9F2EC] tabular-nums">
-                  {activeSubAdminCount} Active · {remainingSubSlots} Slots Left
-                </p>
-                <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
-                  Strict Firestore cap: max {MAX_SUB_ADMINS} people
-                </p>
-              </div>
-            </div>
-
-            {/* Slot Usage Bar */}
-            <div className="w-full h-2.5 rounded-full bg-[#F4ECE4] dark:bg-[#2B221E] overflow-hidden">
-              <div
-                className="h-full bg-[#8B6D62] dark:bg-[#D6B8AA] transition-all duration-300"
-                style={{ width: `${Math.min(100, (subAdmins.length / MAX_SUB_ADMINS) * 100)}%` }}
-              />
-            </div>
-
-            {!isPrimaryAdmin && (
-              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
-                You are viewing the Sub-Admin roster in read-only mode. Only Primary Owner Admin (
-                <strong>{PRIMARY_ADMIN_EMAIL}</strong>) can add, pause, or remove Sub-Admins.
-              </div>
-            )}
-          </div>
-
-          {/* Add Sub-Admin Form (Primary Owner Admin Only) */}
-          {isPrimaryAdmin && (
-            <form
-              onSubmit={(e) => void handleAddSubAdmin(e)}
-              className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 space-y-4"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="font-display text-lg font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                  Invite New Google Sub-Admin
-                </h4>
-                {remainingSubSlots === 0 && (
-                  <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">
-                    All {MAX_SUB_ADMINS} slots filled — remove a member to add another
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                <div>
-                  <label htmlFor="subadmin-email" className="block font-medium mb-1">
-                    Google Account Email
-                  </label>
-                  <input
-                    id="subadmin-email"
-                    type="email"
-                    required
-                    disabled={remainingSubSlots === 0 || subSubmitting}
-                    value={newSubEmail}
-                    onChange={(e) => setNewSubEmail(e.target.value)}
-                    placeholder="e.g., operations@gmail.com"
-                    className="w-full px-3 py-2 text-sm bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg disabled:opacity-50"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="subadmin-name" className="block font-medium mb-1">
-                    Full Name
-                  </label>
-                  <input
-                    id="subadmin-name"
-                    type="text"
-                    required
-                    disabled={remainingSubSlots === 0 || subSubmitting}
-                    value={newSubName}
-                    onChange={(e) => setNewSubName(e.target.value)}
-                    placeholder="e.g., Aarav Mehta"
-                    className="w-full px-3 py-2 text-sm bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg disabled:opacity-50"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="subadmin-role" className="block font-medium mb-1">
-                    Role / Responsibility
-                  </label>
-                  <input
-                    id="subadmin-role"
-                    type="text"
-                    disabled={remainingSubSlots === 0 || subSubmitting}
-                    value={newSubRole}
-                    onChange={(e) => setNewSubRole(e.target.value)}
-                    placeholder="Operations Lead / Catalog Manager"
-                    className="w-full px-3 py-2 text-sm bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] rounded-lg disabled:opacity-50"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <p className="text-[11px] text-[#786259] dark:text-[#C9B7AE]">
-                  Once added, ask them to open <strong>Sign In → Continue with Google</strong> using
-                  the exact email above.
-                </p>
-                <button
-                  type="submit"
-                  disabled={remainingSubSlots === 0 || subSubmitting}
-                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-semibold bg-[#8B6D62] text-white rounded-full hover:bg-[#73584E] disabled:opacity-50 cursor-pointer shrink-0"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  {subSubmitting ? 'Saving…' : 'Add Google Sub-Admin'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Sub-Admin Roster List */}
-          {subAdmins.length === 0 ? (
-            <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-8 text-center space-y-2">
-              <UserPlus className="w-7 h-7 text-[#9B857B] mx-auto" />
-              <p className="font-display text-lg text-[#4A3731] dark:text-[#F9F2EC]">
-                No Sub-Admins invited yet
-              </p>
-              <p className="text-xs text-[#786259] dark:text-[#C9B7AE] max-w-md mx-auto">
-                Add up to {MAX_SUB_ADMINS} trusted team members above. Each Sub-Admin authenticates
-                with their Google account and gets real-time store CRUD access.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {subAdmins.map((member, index) => {
-                const deleteKey = `subadmin:${member.id}`;
-                return (
-                  <div
-                    key={member.id}
-                    className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[11px] text-[#8B6D62] dark:text-[#D6B8AA]">
-                          #{index + 1}
-                        </span>
-                        <p className="text-sm font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-                          {member.displayName}
-                        </p>
-                        <span
-                          className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                            member.active
-                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {member.active ? 'Active' : 'Paused'}
-                        </span>
-                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4ECE4] dark:bg-[#2E2420] text-[#786259] dark:text-[#D6B8AA]">
-                          Google Login Required
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#786259] dark:text-[#C9B7AE]">
-                        <span className="font-mono text-[#4A3731] dark:text-[#E5D7CE]">
-                          {member.email}
-                        </span>{' '}
-                        · {member.roleLabel} · Added{' '}
-                        {new Date(member.addedAtIso).toLocaleDateString('en-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
-                      </p>
-                    </div>
-
-                    {isPrimaryAdmin && (
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleToggleSubAdmin(member.id, member.active, member.displayName)
-                          }
-                          aria-label={`${member.active ? 'Pause' : 'Reactivate'} ${member.displayName}`}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#8B6D62] text-[#8B6D62] dark:text-[#D6B8AA] rounded-full hover:bg-[#F4ECE4] dark:hover:bg-[#2E2420] cursor-pointer"
-                        >
-                          {member.active ? (
-                            <PauseCircle className="w-3.5 h-3.5" />
-                          ) : (
-                            <PlayCircle className="w-3.5 h-3.5" />
-                          )}
-                          {member.active ? 'Pause' : 'Reactivate'}
-                        </button>
-
-                        {confirmDeleteKey === deleteKey ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleRemoveSubAdmin(member.id, member.displayName)
-                              }
-                              className="px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-full hover:bg-rose-800 cursor-pointer"
-                            >
-                              Confirm Remove
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteKey(null)}
-                              className="px-2.5 py-1.5 text-xs border border-[#E8DDD3] dark:border-[#3D312C] rounded-full cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteKey(deleteKey)}
-                            aria-label={`Remove ${member.displayName}`}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
 
       {/* ==================== 6. STORE POLICY ==================== */}
       {section === 'policy' && (
@@ -2380,30 +2835,60 @@ export function AdminDashboard({ catalogCount, onOpenDocs }: AdminDashboardProps
             </div>
           </form>
 
-          {/* Razorpay Go-Live Reference */}
+          {/* Live Razorpay & Endpoint Readiness Diagnostics */}
           <div className="bg-[#FFFDFB] dark:bg-[#211A17] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-2xl p-6 space-y-4">
-            <h3 className="font-display text-lg font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
-              Razorpay Live Payments Checklist
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-lg font-semibold text-[#4A3731] dark:text-[#F9F2EC]">
+                Live Payment Gateway &amp; API Diagnostics
+              </h3>
+              <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3D312C] text-[#8B6D62] dark:text-[#E5C9BC]">
+                Host: {typeof window !== 'undefined' ? window.location.hostname : 'server'}
+              </span>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
               <div className="bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 space-y-1">
-                <p className="font-semibold">1. Complete Razorpay KYC</p>
+                <p className="font-semibold">
+                  1. Razorpay Mode:{' '}
+                  <span className="font-mono text-[#8B6D62] dark:text-[#E5C9BC]">
+                    {gatewayDiag
+                      ? gatewayDiag.mode === 'live'
+                        ? 'LIVE KEYS ACTIVE'
+                        : 'SANDBOX READY'
+                      : 'Checking…'}
+                  </span>
+                </p>
                 <p className="text-[#786259] dark:text-[#C9B7AE]">
-                  Activate UPI, Cards, and NetBanking inside your verified Razorpay dashboard.
+                  Add <code className="font-mono">RAZORPAY_KEY_ID</code> &amp;{' '}
+                  <code className="font-mono">RAZORPAY_KEY_SECRET</code> in server secrets for live
+                  HMAC settlement. All API errors are logged to the browser &amp; server console.
                 </p>
               </div>
               <div className="bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 space-y-1">
-                <p className="font-semibold">2. Add Server Secrets</p>
+                <p className="font-semibold">
+                  2. API Runtime:{' '}
+                  <span className="font-mono text-[#8B6D62] dark:text-[#E5C9BC]">
+                    {gatewayDiag
+                      ? gatewayDiag.backendReachable
+                        ? 'EXPRESS API ONLINE'
+                        : 'STATIC ZERO-BILLING ENGINE'
+                      : 'Checking…'}
+                  </span>
+                </p>
                 <p className="text-[#786259] dark:text-[#C9B7AE]">
-                  Configure <code className="font-mono">RAZORPAY_KEY_ID</code> and{' '}
-                  <code className="font-mono">RAZORPAY_KEY_SECRET</code> in server environment
-                  secrets.
+                  Automatically switches between Express API routes and zero-billing client engines
+                  on GitHub Pages without JSON parse errors.
                 </p>
               </div>
               <div className="bg-[#FAF5F0] dark:bg-[#2B221E] border border-[#E8DDD3] dark:border-[#3A2E29] rounded-xl p-4 space-y-1">
-                <p className="font-semibold">3. Live HMAC Verification</p>
+                <p className="font-semibold">
+                  3. Cloud Firestore:{' '}
+                  <span className="font-mono text-[#8B6D62] dark:text-[#E5C9BC]">
+                    {isCloudAdminSynced ? 'SYNCED' : 'LOCAL SESSION'}
+                  </span>
+                </p>
                 <p className="text-[#786259] dark:text-[#C9B7AE]">
-                  Checkout switches automatically from preview mode to verified live Razorpay orders.
+                  Ensure this hostname is listed under Firebase Console → Auth → Settings →
+                  Authorized domains for Google/GitHub sign-in.
                 </p>
               </div>
             </div>

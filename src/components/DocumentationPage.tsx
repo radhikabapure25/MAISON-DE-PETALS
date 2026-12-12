@@ -324,8 +324,9 @@ export function DocumentationPage({
                       sellers&apos; SKUs.
                     </li>
                     <li>
-                      Bootstrapped store owner emails automatically receive Customer + Seller + Admin
-                      roles upon verified Google sign-in.
+                      Admin access is permanently restricted to{' '}
+                      <code className="font-mono">bapureradhika6@gmail.com</code> upon verified
+                      Google sign-in; customers never see Seller Studio or Admin tools.
                     </li>
                   </ul>
                 </div>
